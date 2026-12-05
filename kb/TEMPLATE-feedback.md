@@ -12,6 +12,8 @@ Standing rule or correction. Evergreen — doesn't decay.
 
 **How to apply:** Trigger conditions and exact action. Specific enough agent doesn't guess.
 
+<!-- Optional frontmatter `critical: true`: this entry's description is always injected at session start (only in its `project:` if set). Keep it rare: these share a 6000-char budget (KB_CONTEXT_BUDGET), checked by audit-kb.sh. Delete this comment. -->
+
 ## Related
 
 - [[linked-entry-slug]]

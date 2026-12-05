@@ -49,7 +49,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "REPO=\"$(basename \"$PWD\")\"; OUT=\"$(~/.claude/kb/search-kb.sh --project \"$REPO\" --brief 2>/dev/null | head -8)\"; if [[ -n \"$OUT\" ]]; then echo \"## KB entries possibly relevant to repo '$REPO' — ask the user which (if any) to load in full via search-kb.sh --full, do not dump all of them:\"; echo \"$OUT\"; fi; true"
+            "command": "~/.claude/hooks/kb-session-context.sh",
+            "timeout": 15
           },
           {
             "type": "command",
@@ -161,6 +162,11 @@
           {
             "type": "command",
             "command": "set +e; CMD=$(jq -r '.tool_input.command // empty' 2>/dev/null); [[ -n \"$CMD\" ]] && echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ): $CMD\" >> ~/.claude/command-log.txt 2>/dev/null; exit 0"
+          },
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/kb-action-reminder.sh",
+            "timeout": 10
           }
         ]
       },

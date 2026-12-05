@@ -14,3 +14,11 @@ audit-log.txt
 # never symlinked in — that, not this line, is what keeps it out. This is a
 # belt-and-braces guard in case the directory is ever recreated inside the repo.
 private/
+
+# Python bytecode. The KB scripts run from symlinks but import from this
+# directory, so any caches land here.
+__pycache__/
+
+# Per-machine action routes may name PRIVATE slugs. The real file lives in
+# ~/.agents/kb/, outside this repo; this only guards against a stray copy.
+action-routes.local.json

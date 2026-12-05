@@ -6,6 +6,8 @@ Reference for configuring Claude Code hooks in `~/.claude/settings.json`.
 
 ## Active Hooks
 
+What this setup wires is described in the Hooks table of `~/.claude/README.md`; the knowledge base hooks are detailed in `kb/README.md` in the dotfiles repo.
+
 Check your current configuration:
 ```bash
 cat ~/.claude/settings.json

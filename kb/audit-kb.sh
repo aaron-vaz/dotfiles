@@ -30,6 +30,8 @@ untagged_count=0
 nested_count=0
 missing_count=0
 long_desc_count=0
+invalid_critical_count=0
+over_budget_count=0
 MAX_DESC_CHARS=300
 
 echo "=== Knowledge Base Audit: $TODAY ==="
@@ -87,6 +89,18 @@ for f in "$dir"/*.md; do
     echo "         ${desc_len} chars (max ${MAX_DESC_CHARS}) — sharpen to the load-bearing point."
     echo ""
     long_desc_count=$((long_desc_count + 1))
+  fi
+
+  # Only a literal true is honoured at session start, so "yes" or "True" would
+  # silently never be injected. Quotes are stripped as kbentry.py strips them.
+  if echo "$frontmatter" | grep -q '^critical:'; then
+    critical=$(echo "$frontmatter" | grep '^critical:' | head -1 | sed "s/^critical:[[:space:]]*//;s/[[:space:]]*$//;s/^\"\(.*\)\"$/\1/;s/^'\(.*\)'$/\1/")
+    if [[ "$critical" != "true" && "$critical" != "false" ]]; then
+      echo "  INVALID CRITICAL: $fname"
+      echo "         critical: must be true or false (found '$critical')."
+      echo ""
+      invalid_critical_count=$((invalid_critical_count + 1))
+    fi
   fi
 
   # An entry carrying `metadata:\n  type: X` instead of a top-level `type: X` is
@@ -153,6 +167,20 @@ for f in "$dir"/*.md; do
 done
 done
 
+# Mandatory rules are never truncated at session start, so oversubscription can
+# only be caught here. Informational: a failure must not fail the audit.
+KB_PY="${KB_HOOK_PYTHON:-python3}"
+if [[ -f "$KB_ROOT/kb_context.py" ]] && "$KB_PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+  audit_args=(audit --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR")
+  [[ -n "$VISIBILITY" ]] && audit_args+=(--visibility "$VISIBILITY")
+  budget_warnings=$(PYTHONDONTWRITEBYTECODE=1 "$KB_PY" -B "$KB_ROOT/kb_context.py" "${audit_args[@]}" 2>/dev/null || true)
+  if [[ -n "$budget_warnings" ]]; then
+    echo "$budget_warnings" | sed 's/^/  /'
+    echo ""
+    over_budget_count=$(echo "$budget_warnings" | grep -c '^WARN:' || true)
+  fi
+fi
+
 echo "=== Summary ==="
 echo "  Scanned: $(for d in "${SCAN_DIRS[@]}"; do basename "$d"; done | tr '\n' ' ')"
 echo "  Stale entries marked: $stale_count"
@@ -161,6 +189,8 @@ echo "  Untagged evergreen entries (invisible to trigger lookups): $untagged_cou
 echo "  Nested-schema entries (type: under metadata:, invisible to --type):  $nested_count"
 echo "  Missing metadata (name/type/description absent or empty, FAILS audit): $missing_count"
 echo "  Long descriptions (> $MAX_DESC_CHARS chars, warning only): $long_desc_count"
+echo "  Invalid critical: values (not true/false, warning only): $invalid_critical_count"
+echo "  Mandatory context over budget (warning only): $over_budget_count"
 if [[ "$DRY_RUN" == true ]] && [[ $stale_count -gt 0 ]]; then
   echo ""
   echo "  Run with --apply to mark stale entries."

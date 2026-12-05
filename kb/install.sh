@@ -12,6 +12,10 @@
 #     entries/    -> this repo's kb/entries  (PUBLIC — tracked and published)
 #     private/                               (never tracked, never symlinked)
 #     search-kb.sh, audit-kb.sh, TEMPLATE*.md -> this repo
+#     kbentry.py, kb_context.py, kb_reminder.py, kb_semantic.py,
+#     setup-semantic.sh, requirements-semantic.txt -> this repo
+#     action-routes.local.json               (optional, per machine: created
+#                                             by hand, never tracked)
 #     index.tsv                              (generated, gitignored)
 #
 #   ~/.agents/kb   -> ~/.agents/kb
@@ -31,8 +35,11 @@ KB_HOME="$HOME/.agents/kb"
 info 'setting up the shared knowledge base'
 mkdir -p "$KB_HOME"
 
-# Scripts and templates live in the repo.
-for f in search-kb.sh audit-kb.sh TEMPLATE.md TEMPLATE-feedback.md; do
+# Scripts and templates live in the repo. requirements-semantic.txt is linked
+# because setup-semantic.sh looks for it beside the path it was run from.
+for f in search-kb.sh audit-kb.sh TEMPLATE.md TEMPLATE-feedback.md \
+         kbentry.py kb_context.py kb_reminder.py kb_semantic.py \
+         setup-semantic.sh requirements-semantic.txt; do
   if [ -f "$KB_SRC/$f" ]; then
     ln -sf "$KB_SRC/$f" "$KB_HOME/$f"
     success "kb/$f symlinked"

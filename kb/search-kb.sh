@@ -3,9 +3,11 @@
 # Usage: search-kb.sh [--tag TAG] [--type TYPE] [--project NAME] [--status STATUS]
 #                     [--brief|--medium|--full] [--section HEADING]
 #                     [--no-private|--only-private] [--limit N] [--include-archive]
-#                     [--exact] [QUERY]
+#                     [--exact] [--include-plans] [QUERY]
+#        search-kb.sh --semantic|--hybrid [--json] [filters] [--limit N] QUERY
+#        search-kb.sh --rebuild-semantic
 #        search-kb.sh --usage
-# TYPE is the frontmatter `type:` field — one of: user, preference, feedback, project, reference, knowledge.
+# TYPE is the frontmatter `type:` field — one of: user, preference, feedback, project, reference, knowledge, plan.
 # See ~/.agents/kb/TEMPLATE-feedback.md for the feedback/user/reference entry shape.
 #
 # Disclosure layers (cheapest first — escalate only when the layer above is not enough):
@@ -22,7 +24,23 @@
 #              entry with several matching headings prints all of them.
 #   --full     the whole file
 #
-# QUERY is ranked full text search (SQLite FTS5, porter stemming, so "tests" finds
+# A QUERY that is exactly one entry's slug (basename minus .md; surrounding space
+# ignored) is a bounded read of that entry alone, in any output mode and under
+# --exact too; a slug held by both stores returns both. If the filters exclude it,
+# one note goes to stderr and nothing is searched (exit 0). Archived slugs need
+# --include-archive (and sqlite3).
+#
+# Entries with `type: plan` are left out of listings and searches unless
+# --include-plans or --type plan is given; an exact slug read still returns them.
+#
+# --semantic / --hybrid hand the QUERY to kb_semantic.py (beside this script), run
+# by KB_SEMANTIC_PYTHON (default ~/.local/share/agent-kb/venv/bin/python); its
+# output and exit code pass through. They return passages, so they reject
+# --full/--medium/--section/--exact; --json is only for them. --rebuild-semantic
+# rebuilds that backend's index. A missing backend exits 3 (kb/setup-semantic.sh
+# installs it) rather than answering from keyword search.
+#
+# Otherwise QUERY is ranked full text search (SQLite FTS5, porter stemming, so "tests" finds
 # "testing"). Each whitespace-separated term is cut down to [A-Za-z0-9] tokens, and
 # the tokens are OR-joined: an entry matches if ANY term does, and bm25 ranks the
 # entries with the most (and rarest) terms first. Entries are indexed per "## "
@@ -89,6 +107,11 @@ USAGE=false
 QUERY=""
 EXACT=false
 INCLUDE_ARCHIVE=false
+INCLUDE_PLANS=false
+SEMANTIC=false
+HYBRID=false
+JSON=false
+REBUILD_SEMANTIC=false
 LIMIT=""  # "" = 10 for ranked search, uncapped for --exact
 
 while [[ $# -gt 0 ]]; do
@@ -108,6 +131,11 @@ while [[ $# -gt 0 ]]; do
     --rebuild-index) REBUILD=true; shift ;;
     --exact)         EXACT=true; shift ;;
     --include-archive) INCLUDE_ARCHIVE=true; shift ;;
+    --include-plans) INCLUDE_PLANS=true; shift ;;
+    --semantic)      SEMANTIC=true; shift ;;
+    --hybrid)        HYBRID=true; shift ;;
+    --json)          JSON=true; shift ;;
+    --rebuild-semantic) REBUILD_SEMANTIC=true; shift ;;
     --limit)         LIMIT="$2"; shift 2 ;;
     --list-tags)     LIST_TAGS=true; shift ;;
     --list-projects) LIST_PROJECTS=true; shift ;;
@@ -118,6 +146,44 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -z "$LIMIT" || "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "--limit needs a positive number" >&2; exit 1; }
+
+usage_error() { echo "$1" >&2; exit 2; }
+
+[[ "$SEMANTIC" == true && "$HYBRID" == true ]] && usage_error "--semantic and --hybrid are mutually exclusive"
+SEMANTIC_MODE=""
+[[ "$SEMANTIC" == true ]] && SEMANTIC_MODE="semantic"
+[[ "$HYBRID" == true ]] && SEMANTIC_MODE="hybrid"
+[[ "$JSON" == true && -z "$SEMANTIC_MODE" ]] && usage_error "--json needs --semantic or --hybrid"
+
+# Delegation happens before any index work: the backend keeps its own index, and a
+# failure here must never turn into keyword output.
+if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true ]]; then
+  if [[ "$REBUILD_SEMANTIC" == true ]]; then
+    [[ -z "$SEMANTIC_MODE" && -z "$QUERY" ]] || usage_error "--rebuild-semantic takes no search mode or QUERY"
+    backend_args=(rebuild --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR")
+  else
+    [[ "$MODE" == "brief" && -z "$SECTION" && "$EXACT" == false ]] || \
+      usage_error "--$SEMANTIC_MODE returns passages: drop --full/--medium/--section/--exact and read an entry with its slug"
+    [[ "$QUERY" == *[![:space:]]* ]] || usage_error "--$SEMANTIC_MODE needs a QUERY"
+    backend_args=(search --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR" --mode "$SEMANTIC_MODE")
+    [[ "$JSON" == true ]] && backend_args+=(--json)
+    [[ -n "$LIMIT" ]] && backend_args+=(--limit "$LIMIT")
+    [[ -n "$TAG" ]] && backend_args+=(--tag "$TAG")
+    [[ -n "$TYPE" ]] && backend_args+=(--type "$TYPE")
+    [[ -n "$PROJECT" ]] && backend_args+=(--project "$PROJECT")
+    if [[ -n "$STATUS" ]]; then backend_args+=(--status "$STATUS"); else backend_args+=(--all); fi
+    [[ -n "$VISIBILITY" ]] && backend_args+=(--visibility "$VISIBILITY")
+    [[ "$INCLUDE_PLANS" == true ]] && backend_args+=(--include-plans)
+    [[ "$INCLUDE_ARCHIVE" == true ]] && backend_args+=(--include-archive)
+    backend_args+=(-- "$QUERY")
+  fi
+  semantic_python="${KB_SEMANTIC_PYTHON:-$HOME/.local/share/agent-kb/venv/bin/python}"
+  if [[ ! -f "$semantic_python" || ! -x "$semantic_python" || ! -f "$KB_ROOT/kb_semantic.py" ]]; then
+    echo "semantic search is not installed (need $semantic_python and $KB_ROOT/kb_semantic.py) - run kb/setup-semantic.sh from the dotfiles repo" >&2
+    exit 3
+  fi
+  exec "$semantic_python" "$KB_ROOT/kb_semantic.py" "${backend_args[@]}"
+fi
 
 # Resolve an entry's directory from its visibility column.
 dir_for_visibility() {
@@ -321,11 +387,12 @@ if [[ "$LIST_PROJECTS" == true ]]; then
 fi
 
 # Index rows (stdin) that pass the VISIBILITY/TAG/TYPE/PROJECT filters and the
-# status given as $1 ("" = any). One awk pass, same predicates as ever; row order
-# is preserved. Archived rows (10th column = 1, only from the FTS query) are exempt
+# status given as $1 ("" = any). Plans are dropped unless asked for: by $2=true
+# (default INCLUDE_PLANS) or --type plan. One awk pass; row order is preserved. Archived rows (10th column = 1, only from the FTS query) are exempt
 # from the status test: archiving does not imply any particular status.
 filter_rows() {
-  awk -F'\t' -v s="$1" -v v="$VISIBILITY" -v t="$TAG" -v ty="$TYPE" -v p="$PROJECT" '
+  awk -F'\t' -v plans="${2:-$INCLUDE_PLANS}" -v s="$1" -v v="$VISIBILITY" -v t="$TAG" -v ty="$TYPE" -v p="$PROJECT" '
+    (plans == "true" || ty == "plan" || $6 != "plan") &&
     (v == "" || $9 == v) &&
     (s == "" || $2 == s || $10 == 1) &&
     (t == "" || index($4, t) > 0) &&
@@ -424,10 +491,38 @@ fts_rows() {
     ORDER BY r.score, e.date DESC;"
 }
 
+# Unfiltered rows of the entries whose slug is exactly $1. Compared as strings
+# against indexed filenames, never with -f: a case-insensitive filesystem would
+# accept "Foo" for foo.md. index.tsv holds live entries only, so archived rows come
+# from index.db.
+slug_rows() {
+  tail -n +2 "$INDEX" | KB_SLUG="$1" awk -F'\t' '$8 == ENVIRON["KB_SLUG"] ".md"'
+  [[ "$INCLUDE_ARCHIVE" == true ]] || return 0
+  # The slug is spliced into SQL, so anything outside filename characters is out.
+  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+  command -v sqlite3 >/dev/null || return 0
+  ensure_db
+  sqlite3 -batch -init /dev/null -noheader -list -separator $'\t' "$INDEX_DB" "
+    SELECT date, status, project, tags, name, type, description, file, visibility, archived
+    FROM entries WHERE archived = 1 AND file = '$1.md';"
+}
+
+# A one-word QUERY may be a slug; TERMS has already trimmed it.
+SLUG_ROWS=""
+[[ ${#TERMS[@]} -eq 1 ]] && SLUG_ROWS=$(slug_rows "${TERMS[0]}")
+
 # Search: filter index
 results=$(tail -n +2 "$INDEX" | filter_rows "$STATUS")
 
-if [[ "$USE_FTS" == true ]]; then
+if [[ -n "$SLUG_ROWS" ]]; then
+  results=$(echo "$SLUG_ROWS" | filter_rows "$STATUS" true | sort -t$'\t' -k1,1 -r)
+  if [[ -z "$results" ]]; then
+    # No fall-through: ranked neighbours would look like the entry that was asked for.
+    echo "\"${TERMS[0]}\" is an entry, but the active filters exclude it (try --all)" >&2
+    exit 0
+  fi
+  [[ -n "$LIMIT" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
+elif [[ "$USE_FTS" == true ]]; then
   ensure_db
   results=$(fts_rows | filter_rows "$STATUS" | awk -v n="${LIMIT:-10}" 'NR <= n')
   if [[ -z "$results" ]]; then

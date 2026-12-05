@@ -10,12 +10,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # The script reads these from the environment; a shell that exports them would
 # point the test at the real private store or usage log.
-unset KB_PRIVATE_DIR KB_USAGE_LOG
+unset KB_PRIVATE_DIR KB_USAGE_LOG KB_SEMANTIC_PYTHON
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+export GIT_CONFIG_GLOBAL=/dev/null
 
 command -v sqlite3 >/dev/null || { echo "sqlite3 is required" >&2; exit 1; }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/home" "$WORK/tmp"
+export HOME="$WORK/home" TMPDIR="$WORK/tmp" XDG_STATE_HOME="$WORK/home/state" GIT_CEILING_DIRECTORIES="$WORK"
 KB="$WORK/kb"
 mkdir -p "$KB/entries" "$KB/private" "$KB/archive/entries" "$KB/archive/private"
 cp "$SCRIPT_DIR/search-kb.sh" "$KB/search-kb.sh"
@@ -207,6 +211,156 @@ assert_contains "index: new file is picked up" "$out" "eta-new-entry"
 rm "$KB/entries/eta-new-entry.md"
 out=$("$SEARCH" "hippogriff" --brief 2>/dev/null)
 assert_not_contains "index: deleted file disappears" "$out" "eta-new-entry"
+
+# Exact slug reads. Fixtures are added only now so the counts above stay valid.
+# note-123 mentions note-12 so that ranking alone would return both.
+write_entry entries note-12 project active "numbers" "Twelve." "## Notes
+The narwhal ledger."
+write_entry entries note-123 project active "numbers" "One two three, see note-12." "## Notes
+Follows note-12."
+out=$("$SEARCH" "note-12" --brief)
+assert_equals "slug: --brief returns one entry" "1" "$(echo "$out" | wc -l | tr -d ' ')"
+assert_equals "slug: -12 does not match -123" "note-12" "$(echo "$out" | first_slug)"
+out=$("$SEARCH" "note-123" --brief)
+assert_equals "slug: -123 reads itself only" "1" "$(echo "$out" | wc -l | tr -d ' ')"
+assert_equals "slug: -123 slug" "note-123" "$(echo "$out" | first_slug)"
+out=$("$SEARCH" "  note-12  " --full)
+assert_equals "slug: --full prints one entry, query trimmed" "name: note-12" "$(echo "$out" | grep '^name:')"
+out=$("$SEARCH" "note-12" --medium)
+assert_equals "slug: --medium lists one entry" "1" "$(echo "$out" | grep -c ' | ')"
+assert_contains "slug: --medium headings" "$out" "  ## Notes"
+out=$("$SEARCH" "note-12" --section Notes)
+assert_equals "slug: --section prints one entry" "=== note-12 ===" "$(echo "$out" | grep '^===')"
+out=$("$SEARCH" --exact "note-12" --brief)
+assert_equals "slug: --exact also reads the entry alone" "1" "$(echo "$out" | wc -l | tr -d ' ')"
+
+# Anything short of the whole slug is an ordinary query.
+out=$("$SEARCH" "note" --brief)
+assert_contains "non-slug: prefix still ranks note-12" "$out" "| note-12 |"
+assert_contains "non-slug: prefix still ranks note-123" "$out" "| note-123 |"
+out=$("$SEARCH" "note-12 narwhal" --brief)
+assert_contains "non-slug: extra word keeps ranked search" "$out" "note-123"
+out=$("$SEARCH" "Note-12" --brief)
+assert_contains "non-slug: slug match is case-sensitive" "$out" "note-123"
+
+# A slug the filters exclude must not fall through to ranking or the fallback.
+set +e
+out=$("$SEARCH" "note-12" --type feedback --full 2>"$WORK/err")
+code=$?
+set -e
+assert_equals "slug excluded: exit 0" "0" "$code"
+assert_equals "slug excluded: empty stdout" "" "$out"
+assert_equals "slug excluded: one stderr line" "1" "$(wc -l < "$WORK/err" | tr -d ' ')"
+assert_contains "slug excluded: note names the slug" "$(cat "$WORK/err")" '"note-12" is an entry'
+out=$("$SEARCH" "retired-note" 2>/dev/null)
+assert_equals "slug excluded: by default status" "" "$out"
+out=$("$SEARCH" "retired-note" --all)
+assert_equals "slug excluded: --all reads it" "retired-note" "$(echo "$out" | first_slug)"
+out=$("$SEARCH" "gamma-signup-flow" --no-private --full 2>/dev/null)
+assert_equals "slug excluded: --no-private" "" "$out"
+
+write_entry entries twin-slug project active "twin" "Public twin." "Public body."
+write_entry private twin-slug project active "twin" "Private twin." "Private body."
+out=$("$SEARCH" "twin-slug" --full)
+assert_equals "slug in both stores: both returned" "2" "$(echo "$out" | grep -c '^name: twin-slug')"
+assert_contains "slug in both stores: private banner" "$out" "PRIVATE KB ENTRY"
+
+out=$("$SEARCH" "zeta-archived-private" --include-archive --full)
+assert_contains "archived slug: read with flag" "$out" "Fargate was chosen"
+assert_equals "archived slug: one entry" "1" "$(echo "$out" | grep -c '^name:')"
+out=$("$SEARCH" "zeta-archived-private" --include-archive --brief)
+assert_contains "archived slug: tagged" "$out" "zeta-archived-private [archived]"
+out=$("$SEARCH" "zeta-archived-private" --brief 2>/dev/null)
+assert_not_contains "archived slug: hidden without flag" "$out" "[archived]"
+
+# Plans.
+write_entry entries kappa-plan plan active "planning" "A plan." "## Steps
+The axolotl migration."
+out=$("$SEARCH" --brief)
+assert_not_contains "plan: hidden from listing" "$out" "kappa-plan"
+out=$("$SEARCH" "axolotl" --brief 2>/dev/null)
+assert_not_contains "plan: hidden from search and fallback" "$out" "kappa-plan"
+out=$("$SEARCH" --exact "axolotl" --brief)
+assert_equals "plan: hidden from --exact" "" "$out"
+out=$("$SEARCH" --usage)
+assert_not_contains "plan: hidden from never-opened list" "$out" "kappa-plan"
+out=$("$SEARCH" --brief --include-plans)
+assert_contains "plan: listed with --include-plans" "$out" "kappa-plan"
+out=$("$SEARCH" "axolotl" --include-plans --brief)
+assert_equals "plan: found with --include-plans" "kappa-plan" "$(echo "$out" | first_slug)"
+out=$("$SEARCH" "axolotl" --type plan --brief)
+assert_equals "plan: found with --type plan" "kappa-plan" "$(echo "$out" | first_slug)"
+out=$("$SEARCH" "kappa-plan" --full)
+assert_contains "plan: exact slug reads it" "$out" "axolotl migration"
+
+# Semantic delegation. The stub stands in for the venv python and echoes its argv;
+# kb_semantic.py only has to exist.
+STUB="$WORK/stub-python"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@"\necho stub-stderr >&2\nexit 7\n' > "$STUB"
+chmod +x "$STUB"
+: > "$KB/kb_semantic.py"
+KB_REAL="$(cd "$KB" && pwd)"
+# argv ARGS... -> the stub's argv joined with spaces.
+argv() { KB_SEMANTIC_PYTHON="$STUB" "$SEARCH" "$@" 2>/dev/null | tr '\n' ' '; }
+base="$KB_REAL/kb_semantic.py search --kb-root $KB_REAL --private-dir $KB_REAL/private --mode"
+
+assert_equals "delegate: semantic defaults" "$base semantic --status active -- two words " "$(argv --semantic two words)"
+assert_equals "delegate: every flag" \
+  "$base hybrid --json --limit 3 --tag t --type ty --project p --all --visibility public --include-plans --include-archive -- q " \
+  "$(argv q --include-archive --include-plans --no-private --all --project p --type ty --tag t --limit 3 --json --hybrid)"
+assert_contains "delegate: --status and --only-private" "$(argv --semantic q --status "done" --only-private)" \
+  "--status done --visibility private -- q"
+assert_equals "delegate: rebuild" \
+  "$KB_REAL/kb_semantic.py rebuild --kb-root $KB_REAL --private-dir $KB_REAL/private " "$(argv --rebuild-semantic)"
+assert_contains "delegate: slug query still goes to the backend" "$(argv --semantic note-12)" "-- note-12"
+set +e
+KB_SEMANTIC_PYTHON="$STUB" "$SEARCH" --semantic q >/dev/null 2>"$WORK/err"
+code=$?
+set -e
+assert_equals "delegate: exit code passes through" "7" "$code"
+assert_equals "delegate: stderr passes through" "stub-stderr" "$(cat "$WORK/err")"
+
+# missing NAME PYTHON: exit 3, setup hint, and no keyword results on stdout.
+missing() {
+  set +e
+  out=$(KB_SEMANTIC_PYTHON="$2" "$SEARCH" --semantic "kubernetes" 2>"$WORK/err")
+  code=$?
+  set -e
+  assert_equals "$1: exit 3" "3" "$code"
+  assert_equals "$1: no keyword output" "" "$out"
+  assert_contains "$1: names the setup script" "$(cat "$WORK/err")" "kb/setup-semantic.sh"
+}
+missing "no python" "$WORK/nope"
+missing "default python under empty HOME" ""
+: > "$WORK/noexec"
+missing "python not executable" "$WORK/noexec"
+rm "$KB/kb_semantic.py"
+missing "no kb_semantic.py" "$STUB"
+: > "$KB/kb_semantic.py"
+
+# rejects NAME ARGS...
+rejects() {
+  local name="$1"
+  shift
+  set +e
+  out=$(KB_SEMANTIC_PYTHON="$STUB" "$SEARCH" "$@" 2>/dev/null)
+  code=$?
+  set -e
+  assert_equals "invalid: $name exits 2" "2" "$code"
+  assert_equals "invalid: $name prints nothing" "" "$out"
+}
+rejects "--semantic --full" --semantic q --full
+rejects "--semantic --medium" --semantic q --medium
+rejects "--hybrid --section" --hybrid q --section Notes
+rejects "--hybrid --exact" --hybrid q --exact
+rejects "--semantic --hybrid" --semantic --hybrid q
+rejects "--semantic without QUERY" --semantic
+rejects "--json alone" q --json
+rejects "--rebuild-semantic with QUERY" --rebuild-semantic q
+set +e
+err=$("$SEARCH" q --json 2>&1)
+set -e
+assert_equals "invalid: --json message" "--json needs --semantic or --hybrid" "$err"
 
 echo ""
 echo "$((TESTS - FAILURES))/$TESTS passed"

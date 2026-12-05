@@ -22,7 +22,7 @@ Adapted from work config. Minimal foundation — add plugins, MCP servers, and s
 ├── kb/                    # Knowledge base (searchable)
 │   ├── entries/           # YAML-frontmatter entries
 │   ├── private/           # Untracked private store (default for new entries)
-│   ├── search-kb.sh       # Search by tag/keyword; --brief, --medium, --section <heading>, --full, --usage; multi-word AND
+│   ├── search-kb.sh       # Search by tag/keyword; --brief, --medium, --section <heading>, --full, --usage; ranked FTS5 (OR + bm25), --exact for literal AND, optional --semantic/--hybrid
 │   └── audit-kb.sh        # Find stale entries; fails on missing name/type/description, warns on descriptions >300 chars
 │
 ├── sessions/              # Session tracking
@@ -37,7 +37,8 @@ Adapted from work config. Minimal foundation — add plugins, MCP servers, and s
 
 | Hook | Trigger | Action |
 |------|---------|--------|
-| SessionStart | Always | Loads recent KB entries into context |
+| SessionStart | Always | `kb-session-context.sh` loads brief KB lines for the project, mandatory `critical: true` rules and project navigation |
+| PostToolUse/Bash | Review, PR creation, build or test command | `kb-action-reminder.sh` points at the mapped KB entries, once per session+agent+project+action; never blocks |
 | Notification | `idle_prompt` | macOS notification when waiting for input |
 | PreToolUse/Bash | `git commit` | Pre-commit review suggestion, planning file check, git usage validation |
 | PostToolUse/Edit+Write | After file edits | Async: runs tests |
@@ -113,9 +114,11 @@ Main session (`cc`, Sonnet) stays open for ad-hoc questions. Anything that edits
 ~/.agents/kb/audit-kb.sh                      # find stale entries
 ```
 
+Entry format, semantic search, hooks and action routes: `kb/README.md` in the dotfiles repo.
+
 Design rationale (flat entries, gitignored TSV index, SessionStart output rules): `references/memory-system.md`.
 
-**Tests:** `tests/kb-search-mechanical.sh`, `tests/kb-feedback-push-mechanical.sh`, `tests/kb-session-reminder-mechanical.sh`.
+**Tests:** `tests/kb-search-mechanical.sh`, `tests/kb-feedback-push-mechanical.sh`, `tests/kb-session-reminder-mechanical.sh`, `tests/kb-session-context-mechanical.sh`, `tests/kb-action-reminder-mechanical.sh`.
 
 ## MCP secrets (OS keystore)
 

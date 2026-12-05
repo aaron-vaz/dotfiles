@@ -18,6 +18,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | changing `install`, `bin/up` or `bin/dot`, or running the installer | [docs/agents/install.md](docs/agents/install.md) |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
+| changing `kb/` scripts or KB hooks | [kb/README.md](kb/README.md) |
 
 ## Always
 
