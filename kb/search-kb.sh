@@ -2,7 +2,8 @@
 # search-kb.sh — Search the Claude Code knowledge base
 # Usage: search-kb.sh [--tag TAG] [--type TYPE] [--project NAME] [--status STATUS]
 #                     [--brief|--medium|--full] [--section HEADING]
-#                     [--no-private|--only-private] [QUERY]
+#                     [--no-private|--only-private] [--limit N] [--include-archive]
+#                     [--exact] [QUERY]
 #        search-kb.sh --usage
 # TYPE is the frontmatter `type:` field — one of: user, preference, feedback, project, reference, knowledge.
 # See ~/.agents/kb/TEMPLATE-feedback.md for the feedback/user/reference entry shape.
@@ -21,12 +22,26 @@
 #              entry with several matching headings prints all of them.
 #   --full     the whole file
 #
-# QUERY is split on whitespace; EVERY term must match (AND, any order,
-# case-insensitive, literal — not a regex). Terms are matched against the index
-# row (date, status, project, tags, name, type, description, file, visibility);
-# entry files whose BODY contains every term are unioned in and ranked last.
-# Ranking: per term, 2 if it is in the name, slug or description, else 1; sum,
-# highest first, then newest first. Listings without a QUERY are newest first.
+# QUERY is ranked full text search (SQLite FTS5, porter stemming, so "tests" finds
+# "testing"). Each whitespace-separated term is cut down to [A-Za-z0-9] tokens, and
+# the tokens are OR-joined: an entry matches if ANY term does, and bm25 ranks the
+# entries with the most (and rarest) terms first. Entries are indexed per "## "
+# section, the name/slug/description/tags weigh 3x body text, and an entry scores
+# as its best section. Ties go newest first. At most --limit N results (default
+# 10) are printed after the filters apply. Listings without a QUERY are newest
+# first and uncapped. Zero hits print one stderr line and then the brief listing of
+# every entry that passes the filters (whatever the output mode), exit 0.
+#   --exact            the old literal search instead: every term must match (AND,
+#                      any order, case-insensitive, not a regex) against the index
+#                      row, with BODY-only matches ranked last. Live entries only;
+#                      uncapped unless --limit is given; no fallback listing.
+#   --include-archive  also search archive/entries and archive/private. Archived
+#                      rows are tagged "[archived]" after the slug, are exempt from
+#                      the --status filter, and keep the private marker/banner.
+#                      Only meaningful with a QUERY (and not with --exact).
+# The FTS index is $KB_ROOT/index.db, built from every top-level *.md of the four
+# stores and rebuilt with the same staleness rule as index.tsv (built lazily, on the
+# first QUERY after a change; --rebuild-index forces it).
 #
 # Usage log: --full and --section append `timestamp<TAB>slug<TAB>visibility` per
 # entry printed to $KB_ROOT/usage.log (override: KB_USAGE_LOG). Logging can never
@@ -52,6 +67,11 @@ KB_ROOT="$(cd "$(dirname "$0")" && pwd)"
 PUBLIC_DIR="$KB_ROOT/entries"
 PRIVATE_DIR="${KB_PRIVATE_DIR:-$KB_ROOT/private}"
 INDEX="$KB_ROOT/index.tsv"
+INDEX_DB="$KB_ROOT/index.db"
+ARCHIVE_PUBLIC_DIR="$KB_ROOT/archive/entries"
+ARCHIVE_PRIVATE_DIR="$KB_ROOT/archive/private"
+# Bump when the index.db schema or chunking changes: forces a rebuild.
+DB_SCHEMA=1
 USAGE_LOG="${KB_USAGE_LOG:-$KB_ROOT/usage.log}"
 
 # Defaults
@@ -67,6 +87,9 @@ LIST_TAGS=false
 LIST_PROJECTS=false
 USAGE=false
 QUERY=""
+EXACT=false
+INCLUDE_ARCHIVE=false
+LIMIT=""  # "" = 10 for ranked search, uncapped for --exact
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -83,6 +106,9 @@ while [[ $# -gt 0 ]]; do
     --no-private)    VISIBILITY="public"; shift ;;
     --only-private)  VISIBILITY="private"; shift ;;
     --rebuild-index) REBUILD=true; shift ;;
+    --exact)         EXACT=true; shift ;;
+    --include-archive) INCLUDE_ARCHIVE=true; shift ;;
+    --limit)         LIMIT="$2"; shift 2 ;;
     --list-tags)     LIST_TAGS=true; shift ;;
     --list-projects) LIST_PROJECTS=true; shift ;;
     --)              shift; QUERY="$*"; break ;;
@@ -90,6 +116,8 @@ while [[ $# -gt 0 ]]; do
     *)               QUERY="${QUERY:+$QUERY }$1"; shift ;;
   esac
 done
+
+[[ -z "$LIMIT" || "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "--limit needs a positive number" >&2; exit 1; }
 
 # Resolve an entry's directory from its visibility column.
 dir_for_visibility() {
@@ -134,6 +162,116 @@ build_index() {
   mv "$tmpfile" "$INDEX"
 }
 
+# Emit SQL that fills the index.db tables from the top-level *.md of one store.
+# $1=dir $2=visibility $3=archived (0|1). One entries row per file (the index.tsv
+# columns plus archived) and one chunks row per "## " section, split again every
+# ~1800 chars. Every chunk carries the entry's name/slug/description/tags in its own
+# "meta" column so the query can weight them above body text. Frontmatter parsing
+# mirrors build_index; ''-doubling is the only escaping a SQL string literal needs.
+emit_db_sql() {
+  [[ -d "$1" ]] || return 0
+  # BSD xargs runs nothing on empty input (GNU would run awk with no files).
+  find -L "$1" -maxdepth 1 -name '*.md' -print0 | xargs -0 awk -v vis="$2" -v arch="$3" -v q="'" '
+    function esc(s) { gsub(q, q q, s); return s }
+    function insert_chunk(text) {
+      if (!meta_done) {
+        slug = base; sub(/\.md$/, "", slug)
+        meta = slug " " name " " description " " tags
+        meta_done = 1
+      }
+      printf "INSERT INTO chunks(meta, body, ekey) VALUES(\047%s\047,\047%s\047,\047%s\047);\n", esc(meta), esc(text), esc(ekey)
+      nchunks++
+    }
+    function flush_chunk() {
+      if (buf ~ /[^ \t\n]/) insert_chunk(buf)
+      buf = ""; len = 0
+    }
+    function finish_file() {
+      if (cur == "") return
+      flush_chunk()
+      if (!nchunks) insert_chunk("")
+      printf "INSERT INTO entries VALUES(\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,%d);\n", \
+        esc(ekey), esc(date), esc(status), esc(project), esc(tags), esc(name), esc(type), esc(description), esc(base), vis, arch
+      cur = ""
+    }
+    FNR == 1 {
+      finish_file()
+      cur = FILENAME; n = split(FILENAME, parts, "/"); base = parts[n]
+      ekey = vis "/" arch "/" base
+      date = status = project = tags = name = type = description = ""
+      split("", seen)
+      fm = 0; fmdone = 0; fence = 0; meta_done = 0; nchunks = 0; buf = ""; len = 0
+    }
+    # Frontmatter is between the first two "---" lines ANYWHERE in the file, as
+    # build_index reads it: some private entries open with a PRIVATE banner line.
+    $0 == "---" && !fmdone { fm = !fm; fmdone = !fm; next }
+    fm {
+      if (!match($0, /^[A-Za-z_-]+:/)) next
+      k = substr($0, 1, RLENGTH - 1); v = substr($0, RLENGTH + 1); sub(/^ */, "", v)
+      if (k in seen) next
+      seen[k] = 1
+      if (k == "name" || k == "description") { sub(/^"+/, "", v); sub(/"$/, "", v) }
+      if (k == "tags") { sub(/^\[/, "", v); sub(/\]/, "", v) }
+      if (k == "date") date = v
+      else if (k == "status") status = v
+      else if (k == "project") project = v
+      else if (k == "tags") tags = v
+      else if (k == "name") name = v
+      else if (k == "type") type = v
+      else if (k == "description") description = v
+      next
+    }
+    {
+      if ($0 ~ /^```/) fence = !fence
+      if (!fence && $0 ~ /^##? /) flush_chunk()
+      buf = buf $0 "\n"; len += length($0) + 1
+      if (len > 1800) flush_chunk()
+    }
+    END { finish_file() }'
+}
+
+# (Re)build index.db: whole-file rebuild into a temp file, then an atomic mv, so a
+# concurrent search never sees a half-written index. Porter stemming on top of
+# unicode61 is what lets "tests" find "testing". Live AND archived entries are
+# indexed; archived rows only surface under --include-archive.
+build_db() {
+  local tmpdb
+  tmpdb=$(mktemp "$INDEX_DB.XXXXXX")
+  {
+    echo "PRAGMA user_version=$DB_SCHEMA;"
+    echo "CREATE TABLE entries(ekey TEXT PRIMARY KEY, date, status, project, tags, name, type, description, file, visibility, archived INTEGER);"
+    echo "CREATE VIRTUAL TABLE chunks USING fts5(meta, body, ekey UNINDEXED, tokenize='porter unicode61');"
+    # Column weights: meta (name/slug/description/tags) 3x body; ekey is unindexed.
+    # Set as the table's rank because bm25() cannot be called inside the GROUP BY
+    # subquery the search needs ("unable to use function bm25 in the requested context").
+    echo "INSERT INTO chunks(chunks, rank) VALUES('rank', 'bm25(3.0, 1.0, 0.0)');"
+    echo "BEGIN;"
+    emit_db_sql "$PUBLIC_DIR" public 0
+    emit_db_sql "$PRIVATE_DIR" private 0
+    emit_db_sql "$ARCHIVE_PUBLIC_DIR" public 1
+    emit_db_sql "$ARCHIVE_PRIVATE_DIR" private 1
+    echo "COMMIT;"
+  } | sqlite3 -batch -init /dev/null "$tmpdb" || { rm -f "$tmpdb"; echo "index.db build failed" >&2; exit 1; }
+  mv "$tmpdb" "$INDEX_DB"
+}
+
+# Rebuild index.db when requested, missing, any store file is newer, the file count
+# differs from the entries rows (deletes), or the schema version changed. Same rule
+# as index.tsv, but over the archive stores too.
+ensure_db() {
+  local dir newer="" count=0 stored
+  if [[ "$REBUILD" != true && -f "$INDEX_DB" ]]; then
+    for dir in "$PUBLIC_DIR" "$PRIVATE_DIR" "$ARCHIVE_PUBLIC_DIR" "$ARCHIVE_PRIVATE_DIR"; do
+      [[ -d "$dir" ]] || continue
+      newer+="$(find -L "$dir" -maxdepth 1 -name '*.md' -newer "$INDEX_DB" 2>/dev/null || true)"
+      count=$(( count + $(find -L "$dir" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l) ))
+    done
+    stored=$(sqlite3 -batch -init /dev/null "$INDEX_DB" "PRAGMA user_version; SELECT count(*) FROM entries;" 2>/dev/null | tr '\n' ' ' || true)
+    [[ -z "$newer" && "$stored" == "$DB_SCHEMA $count " ]] && return 0
+  fi
+  build_db
+}
+
 # Rebuild if requested, missing, stale in EITHER store, or schema changed.
 # The column-count floor must track the schema: it was 8 before visibility was
 # added, and a stale 8-column index against a 9-column schema would pass an
@@ -147,8 +285,11 @@ for dir in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
   [[ -d "$dir" ]] || continue
   # `|| true`: with no index yet, find exits non-zero on the missing -newer
   # reference, and under `set -e` that killed a first run on a fresh KB silently.
-  newer_entries+="$(find -L "$dir" -name '*.md' -newer "$INDEX" 2>/dev/null || true)"
-  file_count=$(( file_count + $(find -L "$dir" -name '*.md' 2>/dev/null | wc -l) ))
+  # -maxdepth 1: build_index only globs the top level, but private/ also holds a
+  # sources/ tree with nested .md files. Counting those made file_count never equal
+  # the index row count, so EVERY run rebuilt the whole index (~3 s).
+  newer_entries+="$(find -L "$dir" -maxdepth 1 -name '*.md' -newer "$INDEX" 2>/dev/null || true)"
+  file_count=$(( file_count + $(find -L "$dir" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l) ))
 done
 
 # `-newer` only ever detects additions and edits. A deleted or moved entry
@@ -165,6 +306,7 @@ if [[ "$REBUILD" == true ]] || \
    [[ "$(head -1 "$INDEX" 2>/dev/null | awk -F'\t' '{print NF}')" -lt 9 ]]; then
   build_index
 fi
+[[ "$REBUILD" == true ]] && command -v sqlite3 >/dev/null && ensure_db
 
 # Handle list modes
 if [[ "$LIST_TAGS" == true ]]; then
@@ -180,11 +322,12 @@ fi
 
 # Index rows (stdin) that pass the VISIBILITY/TAG/TYPE/PROJECT filters and the
 # status given as $1 ("" = any). One awk pass, same predicates as ever; row order
-# is preserved.
+# is preserved. Archived rows (10th column = 1, only from the FTS query) are exempt
+# from the status test: archiving does not imply any particular status.
 filter_rows() {
   awk -F'\t' -v s="$1" -v v="$VISIBILITY" -v t="$TAG" -v ty="$TYPE" -v p="$PROJECT" '
     (v == "" || $9 == v) &&
-    (s == "" || $2 == s) &&
+    (s == "" || $2 == s || $10 == 1) &&
     (t == "" || index($4, t) > 0) &&
     (ty == "" || $6 == ty) &&
     (p == "" || tolower($3) ~ tolower(p) || tolower($5) ~ tolower(p) || tolower($7) ~ tolower(p))'
@@ -254,10 +397,49 @@ body_hit_keys() {
   done
 }
 
+# Ranked search needs the sqlite3 CLI (FTS5); without it fall back to the literal one.
+USE_FTS=false
+[[ -n "$QUERY" && "$EXACT" == false ]] && USE_FTS=true
+if [[ "$USE_FTS" == true ]] && ! command -v sqlite3 >/dev/null; then
+  echo "sqlite3 not found - using --exact search" >&2
+  USE_FTS=false
+fi
+
+# FTS5 query -> ranked index rows (tab-separated, the index.tsv columns plus a 10th,
+# archived = 0|1). Each term is cut to [A-Za-z0-9] tokens and every token is
+# double-quoted, so no query text can reach FTS5 as syntax (-, :, ", *, (, AND...).
+# An entry ranks as its best chunk; the weighted bm25 rank is lower-is-better.
+fts_rows() {
+  local match archived_max=0
+  match=$(printf '%s' "$QUERY" | LC_ALL=C tr -c 'A-Za-z0-9' ' ' | \
+    awk '{ for (i = 1; i <= NF; i++) printf "%s\"%s\"", (n++ ? " OR " : ""), $i }')
+  [[ -n "$match" ]] || return 0
+  [[ "$INCLUDE_ARCHIVE" == true ]] && archived_max=1
+  # -init /dev/null: ignore any ~/.sqliterc (.headers/.mode would corrupt the rows).
+  sqlite3 -batch -init /dev/null -noheader -list -separator $'\t' "$INDEX_DB" "
+    SELECT e.date, e.status, e.project, e.tags, e.name, e.type, e.description, e.file, e.visibility, e.archived
+    FROM (SELECT ekey, MIN(rank) AS score FROM chunks WHERE chunks MATCH '$match' GROUP BY ekey) r
+    JOIN entries e ON e.ekey = r.ekey
+    WHERE e.archived <= $archived_max
+    ORDER BY r.score, e.date DESC;"
+}
+
 # Search: filter index
 results=$(tail -n +2 "$INDEX" | filter_rows "$STATUS")
 
-if [[ -n "$QUERY" ]]; then
+if [[ "$USE_FTS" == true ]]; then
+  ensure_db
+  results=$(fts_rows | filter_rows "$STATUS" | awk -v n="${LIMIT:-10}" 'NR <= n')
+  if [[ -z "$results" ]]; then
+    # Must set results before the empty-results exit below. Listing mode is forced
+    # to brief: --full or --section over every entry would dump the whole KB.
+    echo "no match for \"$QUERY\" - listing all entries" >&2
+    MODE="brief"
+    SECTION=""
+    results=$(tail -n +2 "$INDEX" | filter_rows "$STATUS")
+    [[ -n "$results" ]] && results=$(echo "$results" | sort -t$'\t' -k1,1 -r)
+  fi
+elif [[ -n "$QUERY" ]]; then
   # The full-text pass ALWAYS runs: a body-only hit (every term in the file, but
   # not all in the index row) is unioned in at the bottom of the ranking. It used
   # to run only when the index had zero hits, so a query with one weak index
@@ -291,6 +473,7 @@ if [[ -n "$QUERY" ]]; then
       if (!hit) score = 0
       if (hit || (($9 "/" $8) in body)) printf "%d\t%s\n", score, $0
     }' | sort -t$'\t' -k1,1nr -k2,2r | cut -f2-)
+  [[ -n "$LIMIT" && -n "$results" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
 else
   # Latest first — filenames are date-prefixed but index build order (filesystem glob)
   # is not guaranteed sorted, so sort explicitly on the date column.
@@ -309,16 +492,24 @@ fi
 # leading "*" for private entries. Shared so --medium can never drift from it.
 BRIEF_FN='function brief_line(  slug, mark) {
   slug=$8; sub(/\.md$/, "", slug)
+  if ($10 == 1) slug = slug " [archived]"
   mark=($9 == "private") ? "*" : " "
   return sprintf("%s%s | %s | [%s] | %s", mark, $1, slug, $4, $7)
+}'
+
+# The file path of the row in $0. Archived rows (10th column = 1) live under
+# archive/; they only come from the FTS query.
+PATH_FN='function entry_path(  d) {
+  if ($10 == 1) d = ($9 == "private") ? apriv : apub
+  else d = ($9 == "private") ? priv : pub
+  return d "/" $8
 }'
 
 # Result rows -> "<P|-><path>" lines, one per entry. The one-char marker says
 # whether the entry is private.
 row_paths() {
-  awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" '{
-    d = ($9 == "private") ? priv : pub
-    printf "%s%s/%s\n", ($9 == "private" ? "P" : "-"), d, $8
+  awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" -v apub="$ARCHIVE_PUBLIC_DIR" -v apriv="$ARCHIVE_PRIVATE_DIR" "$PATH_FN"'{
+    printf "%s%s\n", ($9 == "private" ? "P" : "-"), entry_path()
   }'
 }
 
@@ -388,9 +579,8 @@ elif [[ "$MODE" == "medium" ]]; then
   # Medium: the exact brief line, then the `## ` headings, then the size in KB.
   # awk emits "<marker><path><TAB><brief line>"; the loop splits on the first tab
   # with parameter expansion, not `read` (see the NOTE above).
-  echo "$results" | awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" "$BRIEF_FN"'{
-    d = ($9 == "private") ? priv : pub
-    printf "%s%s/%s\t%s\n", ($9 == "private" ? "P" : "-"), d, $8, brief_line()
+  echo "$results" | awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" -v apub="$ARCHIVE_PUBLIC_DIR" -v apriv="$ARCHIVE_PRIVATE_DIR" "$BRIEF_FN$PATH_FN"'{
+    printf "%s%s\t%s\n", ($9 == "private" ? "P" : "-"), entry_path(), brief_line()
   }' | while IFS= read -r line; do
     path="${line%%$'\t'*}"
     path="${path:1}"

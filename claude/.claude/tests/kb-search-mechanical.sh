@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Mechanical test for search-kb.sh's disclosure layers, multi-word AND search,
-# ranking, and usage log. Runs against a throwaway fixture KB: search-kb.sh
-# derives KB_ROOT from its own directory, so the script is COPIED into a temp dir
-# next to fixture entries/ and private/ dirs. Nothing here touches the real KB,
-# its index.tsv, or its usage.log.
+# Mechanical test for search-kb.sh's disclosure layers, --exact multi-word AND
+# search and ranking, and usage log. Runs against a throwaway fixture KB:
+# search-kb.sh derives KB_ROOT from its own directory, so the script is COPIED
+# into a temp dir next to fixture entries/ and private/ dirs. Nothing here touches
+# the real KB, its index.tsv, or its usage.log.
 #
 # Override the script under test with KB_SCRIPT=/path/to/search-kb.sh.
 set -uo pipefail
@@ -89,9 +89,11 @@ entry entries epsilon-archived 2025-12-01 archived "kotlin, imports" "Archived k
 Old text.
 EOF
 
-echo "=== T1: multi-word query is an AND, in either order ==="
-AB=$(kb --brief kotlin imports | sort)
-BA=$(kb --brief imports kotlin | sort)
+# The default query is ranked OR search, so cases about AND, ordering or literal
+# terms pass --exact.
+echo "=== T1: multi-word --exact query is an AND, in either order ==="
+AB=$(kb --brief --exact kotlin imports | sort)
+BA=$(kb --brief --exact imports kotlin | sort)
 if [[ -n "$AB" && "$AB" == "$BA" ]]; then
   ok "T1a: 'kotlin imports' and 'imports kotlin' return the same non-empty set"
 else
@@ -110,19 +112,19 @@ fi
 
 echo ""
 echo "=== T2: a term present in only one entry excludes the other ==="
-ZEBRA=$(kb --brief kotlin zebra)
+ZEBRA=$(kb --brief --exact kotlin zebra)
 if echo "$ZEBRA" | grep -q 'beta-kotlin-zebra' && ! echo "$ZEBRA" | grep -q 'alpha-imports-style'; then
   ok "T2a: 'kotlin zebra' keeps beta, drops alpha (AND)"
 else
   bad "T2a: unexpected result: $ZEBRA"
 fi
-NONE=$(kb --brief kotlin zebra imports)
+NONE=$(kb --brief --exact kotlin zebra imports)
 if [[ -z "$NONE" ]]; then
   ok "T2b: a term no entry contains alongside others yields nothing"
 else
   bad "T2b: expected empty, got: $NONE"
 fi
-LITERAL=$(kb --brief 'zebra.*patterns')
+LITERAL=$(kb --brief --exact 'zebra.*patterns')
 if [[ -z "$LITERAL" ]]; then
   ok "T2c: terms are literal strings, not regexes"
 else
@@ -131,7 +133,7 @@ fi
 
 echo ""
 echo "=== T3: body-only fallback hit ranks below an index hit ==="
-RANKED=$(kb --brief kotlin imports | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p')
+RANKED=$(kb --brief --exact kotlin imports | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p')
 FIRST_GAMMA=$(echo "$RANKED" | grep -n '^gamma-build-notes$' | cut -d: -f1)
 LAST_INDEX_HIT=$(echo "$RANKED" | grep -n -E '^(alpha-imports-style|delta-private-note)$' | tail -1 | cut -d: -f1)
 if [[ -n "$FIRST_GAMMA" && -n "$LAST_INDEX_HIT" && "$FIRST_GAMMA" -gt "$LAST_INDEX_HIT" ]]; then
@@ -148,7 +150,7 @@ fi
 # Name/slug/description weighs 2 per term, tags-only 1: a description hit beats a tag-only hit.
 entry entries zeta-tag-only 2026-06-01 active "rankprobe" "Unrelated text" < /dev/null
 entry entries eta-desc-hit 2026-01-01 active "misc" "rankprobe in the description" < /dev/null
-RANK2=$(kb --brief rankprobe | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p' | head -1)
+RANK2=$(kb --brief --exact rankprobe | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p' | head -1)
 if [[ "$RANK2" == "eta-desc-hit" ]]; then
   ok "T3c: description hit (score 2) outranks a newer tag-only hit (score 1)"
 else
@@ -158,19 +160,19 @@ rm -f "$KB/entries/zeta-tag-only.md" "$KB/entries/eta-desc-hit.md"
 
 echo ""
 echo "=== T4: body-only hits still honour filters ==="
-PRIV_ONLY=$(kb --brief --no-private kotlin imports)
+PRIV_ONLY=$(kb --brief --exact --no-private kotlin imports)
 if ! echo "$PRIV_ONLY" | grep -q 'delta-private-note'; then
   ok "T4a: --no-private excludes private index hits"
 else
   bad "T4a: private entry leaked under --no-private"
 fi
-TAGGED=$(kb --brief --tag gradle kotlin imports)
+TAGGED=$(kb --brief --exact --tag gradle kotlin imports)
 if echo "$TAGGED" | grep -q 'gamma-build-notes' && [[ $(echo "$TAGGED" | wc -l | tr -d ' ') -eq 1 ]]; then
   ok "T4b: --tag filter applies to a body-only hit"
 else
   bad "T4b: expected only gamma, got: $TAGGED"
 fi
-TAGGED_OUT=$(kb --brief --tag nosuchtag kotlin imports)
+TAGGED_OUT=$(kb --brief --exact --tag nosuchtag kotlin imports)
 if [[ -z "$TAGGED_OUT" ]]; then
   ok "T4c: a tag that matches nothing filters out body-only hits too"
 else
@@ -255,7 +257,9 @@ if [[ ! -e "$LOG" ]]; then
 else
   bad "T7a: usage.log written by a non-open mode: $(cat "$LOG")"
 fi
-kb --full alpha-imports-style >/dev/null
+# "alpha" and "zebra" each occur in one fixture only, so a ranked query opens just
+# that entry.
+kb --full alpha >/dev/null
 if [[ -f "$LOG" && "$(wc -l < "$LOG" | tr -d ' ')" -eq 1 ]] \
    && grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z	alpha-imports-style	public$' "$LOG"; then
   ok "T7b: --full appends 'timestamp<TAB>slug<TAB>visibility'"
@@ -295,9 +299,9 @@ fi
 echo ""
 echo "=== T8: --usage lists counts and never-opened active entries ==="
 rm -f "$LOG"
-kb --full alpha-imports-style >/dev/null
-kb --full alpha-imports-style >/dev/null
-kb --full beta-kotlin-zebra >/dev/null
+kb --full alpha >/dev/null
+kb --full alpha >/dev/null
+kb --full zebra >/dev/null
 USAGE=$(kb --usage)
 COUNTS=$(echo "$USAGE" | sed -n '/^Open counts/,/^Active entries never opened/p')
 NEVER=$(echo "$USAGE" | sed -n '/^Active entries never opened/,$p')
@@ -372,13 +376,13 @@ Backslash section text.
 ## Other
 Other section text.
 EOF
-BS_D=$(kb --brief --all '\d' | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p')
+BS_D=$(kb --brief --exact --all '\d' | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p')
 if [[ "$BS_D" == "theta-regex-note" ]]; then
   ok "T11a: query '\d' matches only the entry literally containing \d, not every .md row"
 else
   bad "T11a: expected only theta-regex-note, got: $(echo "$BS_D" | tr '\n' ' ')"
 fi
-BS_PATH=$(kb --brief 'C:\temp' | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p' | tr '\n' ' ')
+BS_PATH=$(kb --brief --exact 'C:\temp' | sed -n 's/^[* ][0-9-]* | \([^ ]*\) |.*/\1/p' | tr '\n' ' ')
 if [[ "$BS_PATH" == "iota-path-index kappa-path-body " ]]; then
   ok "T11b: description hit for 'C:\temp' ranks above a newer body-only hit"
 else

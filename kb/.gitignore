@@ -1,6 +1,7 @@
 # Generated search index. It carries every entry's description — including the
 # PRIVATE store's — so it must never be tracked in this public repo.
 index.tsv
+index.db
 
 # Usage log (per-machine). It records the slugs of PRIVATE entries that were
 # opened, so it must never be tracked in this public repo.
