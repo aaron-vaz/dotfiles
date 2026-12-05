@@ -4,6 +4,7 @@ description: Never put agent session or remote-control URLs, or session-ID commi
 type: feedback
 tags: [git, github, security, external-communications]
 status: active
+critical: true
 ---
 
 Never put an agent session URL, remote-control link or session-ID trailer (for example a `Session:` trailer or a `*/session_*` link) in commit messages, PR descriptions, PR or issue comments, Slack drafts, or any other medium that is pushed or shared externally. Keep the ordinary attribution lines (the `Co-Authored-By:` trailer and a PR "generated with" footer) when the tool template asks for them. Drop only the session URL or trailer.

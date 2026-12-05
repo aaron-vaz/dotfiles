@@ -4,6 +4,7 @@ description: "Never commit directly to main/master in project repos — move to 
 type: feedback
 tags: [domain-rules, git, branches, main, dotfiles, homelab]
 status: active
+critical: true
 ---
 
 Never commit directly to main/master in a **project repo**, including when a session started already checked out on main and the user didn't flag it. Move work to a feature branch (or worktree, per standing convention) proactively — don't ask "should I move this to a branch?" first.

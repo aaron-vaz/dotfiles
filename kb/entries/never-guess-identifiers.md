@@ -4,6 +4,7 @@ description: Always look up identifiers from source, never invent them
 type: feedback
 tags: [domain-rules, identifiers, naming]
 status: active
+critical: true
 ---
 
 Never guess domain identifiers (metric IDs, entity types, templates, terminology, API names, config keys). Look them up from source.
