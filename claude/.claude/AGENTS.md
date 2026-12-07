@@ -163,6 +163,8 @@ Common commands:
 
 **Always use git worktrees for feature work** (except quick single-file edits).
 
+**Update before you work.** First touch of any repo in a session (read, script run, branch, worktree, agent brief): `git fetch origin`, fast-forward the clean default branch or use `origin/main`, never act on a stale checkout. On a multi-repo resume, fetch all in the first tool call. Worktrees come from `origin/main`; briefs name the base commit. KB `fetch-before-reading-any-repo`.
+
 **Never commit directly to main/master.** Keep `.claude/` and `.planning/` files local.
 
 **Use plain `git <command>` when CWD is already the repo.** Use `git -C <path>` only when targeting repo from different directory.
