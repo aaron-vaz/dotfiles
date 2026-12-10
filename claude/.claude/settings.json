@@ -55,6 +55,11 @@
           {
             "type": "command",
             "command": "~/.claude/hooks/checkpoint-pickup-suggest.sh"
+          },
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/stale-worktrees-suggest.sh",
+            "timeout": 10
           }
         ]
       }
