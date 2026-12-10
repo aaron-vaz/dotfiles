@@ -219,6 +219,7 @@ Generating messages:
 
 | Trigger | Skill |
 |---------|-------|
+| Any Rex task while `REX_SESSION` is set: open or split tabs and panes, run a command in another pane, read a pane, rename the session | `rex` (load it before the first `rex` command; the session-start hook gives only the IDs) |
 | Cross-model review of plans/investigations | `adversarial-review` |
 | Save in-progress session state before context clear/compaction | `checkpoint` |
 | Resume session state saved by `checkpoint` | `pickup` |
