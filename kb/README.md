@@ -96,6 +96,7 @@ A PostToolUse(Bash) hook that adds pointers to mapped entries after these action
 |--------|----------|
 | `review` | `gh pr diff`, `gh pr review`, `gh api .../pulls/N/reviews` |
 | `pr-create` | `gh pr create` |
+| `pr-merge` | `gh pr merge` |
 | `gradle` | `gradle`/`gradlew` build, test, check and assemble tasks, including camelCase forms such as `testDebugUnitTest` or `integrationTest` |
 | `test-other` | pytest, cargo/go/npm/yarn/pnpm test, make test/check |
 

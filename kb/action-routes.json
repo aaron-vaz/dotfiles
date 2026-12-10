@@ -3,6 +3,7 @@
   "routes": {
     "review": ["surface-review-gaps-before-merge"],
     "pr-create": ["no-session-urls-in-external-content"],
+    "pr-merge": ["surface-review-gaps-before-merge"],
     "gradle": [],
     "test-other": []
   }

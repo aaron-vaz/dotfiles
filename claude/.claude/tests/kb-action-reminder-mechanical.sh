@@ -38,12 +38,13 @@ routes() {  # file json-of-routes
 }
 default_routes() {
   routes "$CODE/action-routes.json" \
-    '{"review":["fx-review"],"pr-create":["fx-pr"],"gradle":["fx-gradle"],"test-other":[]}'
+    '{"review":["fx-review"],"pr-create":["fx-pr"],"pr-merge":["fx-merge"],"gradle":["fx-gradle"],"test-other":[]}'
   rm -f "$KB_ROOT/action-routes.local.json"
 }
 entry entries fx-review active "Review rule."
 entry entries fx-pr active "PR rule."
 entry private fx-gradle active "Gradle rule."
+entry private fx-merge active "Merge rule."
 default_routes
 
 # payload <command> [session] [agent] [cwd]; empty session/agent omits the key.
@@ -82,6 +83,8 @@ expect "T2b: api reviews" "gh api repos/o/r/pulls/12/reviews" review
 expect "T2c: api leading slash, method first" "gh api -X POST /repos/o/r/pulls/12/reviews -f event=COMMENT" review
 expect "T2d: api gh placeholders" "gh api repos/{owner}/{repo}/pulls/3/reviews" review
 expect "T2e: pr create" "gh pr create --fill" pr-create
+expect "T2e2: pr merge" "gh pr merge 12 --squash" pr-merge
+expect "T2e3: pr merge behind a wrapper, with chained work" "cd x && command gh pr merge 12 --squash --delete-branch; gh pr diff 1" "pr-merge,review"
 expect "T2f: cd, redirect, pipe" "cd x && ./gradlew test 2>&1 | tail -20" gradle
 expect "T2g: env prefix" "FOO=bar BAZ='a b' ./gradlew :mod:test" gradle
 expect "T2h: leading redirect" ">out.log 2>/dev/null ./gradlew check" gradle
@@ -141,6 +144,9 @@ expect "T3t: unterminated substitution" 'gh pr create --body "$(cat f"' ""
 expect "T3u: gradle non-build task" "./gradlew spotlessApply bootRun" ""
 expect "T3v: excluded and filtered names are not tasks" "./gradlew dependencies -x test --tests a.BuildTest" ""
 expect "T3w: other gh commands" "gh pr view 1; gh pr checks 1; gh api repos/o/r/pulls/12" ""
+expect "T3w2: pr view is not pr merge" "gh pr view 12" ""
+expect "T3w3: echoed pr merge" "echo gh pr merge 12" ""
+expect "T3w4: quoted pr merge" 'git commit -m "gh pr merge 12"' ""
 expect "T3x: here-string" "grep x <<< 'gh pr create'" ""
 expect "T3y: substitution as the command, variable path" '$(which gh) api repos/$O/$R/pulls/$PR/reviews' ""
 
@@ -340,7 +346,7 @@ check "T9f: action with nothing that fits has no header" "$(actions)" review
 run "gh pr create --fill" s9; check "T9g: and was not claimed" "$(actions)" pr-create
 
 echo "=== T10: tracked routes file ==="
-jq -e '.version == 1 and (.routes | keys == ["gradle","pr-create","review","test-other"])' \
+jq -e '.version == 1 and (.routes | keys == ["gradle","pr-create","pr-merge","review","test-other"])' \
   "$KB_SRC/action-routes.json" >/dev/null && ok "T10a: shape" || bad "T10a: unexpected shape"
 MISSING=""
 for slug in $(jq -r '.routes[][]' "$KB_SRC/action-routes.json"); do

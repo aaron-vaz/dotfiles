@@ -339,6 +339,8 @@ def _action_of(argv):
             return "review"
         if args[:2] == ["pr", "create"]:
             return "pr-create"
+        if args[:2] == ["pr", "merge"]:
+            return "pr-merge"
         if args[:1] == ["api"] and any(_REVIEWS_PATH.fullmatch(arg) for arg in args[1:]):
             return "review"
         return None
