@@ -1,7 +1,8 @@
 #!/bin/sh
 
-# rustup itself comes from Homebrew (homebrew/Brewfile); this module only makes
-# sure a toolchain is installed. Without rustup (no Homebrew) it does nothing.
+# rustup itself comes from Homebrew (homebrew/Brewfile) on macOS and pacman
+# (arch/arch_headless_packages) on Arch; this module only makes sure a toolchain
+# is installed. Without rustup it does nothing.
 for dir in /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin /home/linuxbrew/.linuxbrew/opt/rustup/bin
 do
   if [ -d "$dir" ]
@@ -13,7 +14,7 @@ done
 
 if ! command -v rustup > /dev/null 2>&1
 then
-  echo "rustup not found, skipping rust (it is installed by the homebrew module)"
+  echo "rustup not found, skipping rust (it is installed by the homebrew module on macOS, the arch module on Arch)"
   exit 0
 fi
 
