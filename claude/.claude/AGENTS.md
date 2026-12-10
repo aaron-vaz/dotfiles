@@ -27,6 +27,8 @@ Symlinks to other repos on this machine. **ALWAYS use this for repo discovery, n
 
 **Parallelize independent operations** — parallel Read calls, parallel fixes, parallel prereq checks.
 
+**Every repo is AI-native.** Short root `AGENTS.md` with a routing table, progressive-disclosure docs (nested `AGENTS.md`, architecture) and runbooks for every repeatable task, so an agent can do anything in the repo with minimal human interaction. Docs stay true to the code. No plans, specs or decision records in repos: a rule's reason is one sentence beside the rule (KB `delete-completed-plans`). Detail: KB `ai-native-repos-progressive-docs-and-runbooks`.
+
 **Triggers for immediate execution:**
 - "Fix this bug" → fix immediately
 - "Add this feature" → implement
