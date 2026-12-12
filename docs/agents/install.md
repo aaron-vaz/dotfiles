@@ -21,6 +21,7 @@ Agents should never rely on prompts. Anything that would ask has a flag or an en
 ./install --skip arch,vscode              # everything but these
 ./install -y                              # everything
 GIT_AUTHOR_NAME=… GIT_AUTHOR_EMAIL=… ./install --only git   # git asks for these otherwise
+DOTFILES_CHSH=no ./install --only zsh --no-update   # print the chsh command: chsh asks for a password
 ```
 
 Choosing modules by flag, or running without a terminal on stdin, never opens

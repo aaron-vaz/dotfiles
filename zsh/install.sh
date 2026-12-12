@@ -16,7 +16,7 @@ then
       if ! grep -qx "$zsh_path" /etc/shells 2> /dev/null
       then
         echo "$zsh_path is not in /etc/shells: add it there, then run: chsh -s $zsh_path"
-      elif [ ! -t 0 ] || ! command -v chsh > /dev/null 2>&1
+      elif [ "${DOTFILES_CHSH:-}" = no ] || [ ! -t 0 ] || ! command -v chsh > /dev/null 2>&1
       then
         echo "run: chsh -s $zsh_path"
       else
