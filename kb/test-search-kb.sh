@@ -327,6 +327,34 @@ assert_not_contains "layout: sources and companion folders are not corpus (sourc
 assert_not_contains "layout: sources and companion folders are not corpus (companion)" "$out" "BRIEF"
 assert_not_contains "layout: sources and companion folders are not corpus (AGENTS)" "$out" "AGENTS"
 
+out=$("$SEARCH" "eta-project-log" --section Context 2>&1)
+assert_equals "layout: section mode in a subfolder" "=== eta-project-log ===" "$(echo "$out" | grep '^===')"
+
+out=$("$SEARCH" "quokka" --medium 2>&1)
+assert_contains "layout: medium mode in a subfolder" "$out" "size:"
+
+out=$("$SEARCH" "quokka" --exact --all --brief 2>&1)
+assert_equals "layout: exact mode body hit in a subfolder" "eta-project-log" "$(echo "$out" | slugs)"
+
+out=$("$SEARCH" "narwhal" --brief 2>&1)
+assert_not_contains "layout: store archive hidden by default" "$out" "theta-archived-log"
+out=$("$SEARCH" "narwhal" --include-archive --brief 2>&1)
+row=$(echo "$out" | grep -F 'theta-archived-log [archived]' || true)
+assert_equals "layout: store archive hidden by default (listed with flag, private)" "*" "${row:0:1}"
+out=$("$SEARCH" "theta-archived-log" --include-archive --full 2>&1)
+assert_contains "layout: store archive hidden by default (read with flag)" "$out" "narwhal"
+
+out=$("$SEARCH" "epsilon-archived-public" --include-archive --full 2>&1)
+assert_contains "layout: legacy archive still read" "$out" "zeppelin"
+out=$("$SEARCH" "zeta-archived-private" --include-archive --full 2>&1)
+assert_contains "layout: legacy archive still read (private)" "$out" "Fargate was chosen"
+
+# alpha-testing-guide has a "## Rules" heading, so it is the one real hit.
+out=$("$SEARCH" "rules" --exact --all --brief 2>&1)
+assert_equals "layout: folder names do not match" "alpha-testing-guide" "$(echo "$out" | slugs)"
+out=$("$SEARCH" "projects" --exact --all --brief 2>&1)
+assert_equals "layout: folder names do not match (projects)" "" "$out"
+
 # The searches before each move build both indexes, so only the folder mtimes can
 # tell that anything changed: mv keeps file mtimes and the entry count.
 "$SEARCH" "quokka" --brief >/dev/null
