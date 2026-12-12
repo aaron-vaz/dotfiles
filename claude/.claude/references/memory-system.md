@@ -53,7 +53,7 @@ active (default) → stale (expires date passed) → promoted (graduated to skil
 
 ### Adding New Entries
 
-Use `~/.agents/kb/TEMPLATE.md`. Fill in frontmatter, set `expires` to 90 days out, write to `kb/private/projects/<name>/YYYY-MM-DD-<slug>.md`, or to `kb/private/rules/` for `feedback`/`user`/`reference` (`mkdir -p` the folder first; move to `kb/entries/`, same folders, only if publishable).
+Use `~/.agents/kb/TEMPLATE.md`. Fill in frontmatter, set `expires` to 90 days out, write to `kb/private/projects/<name>/YYYY-MM-DD-<slug>.md`, or to `kb/private/rules/` for `feedback`/`user`/`reference`/`preference` (`mkdir -p` the folder first; move to `kb/entries/`, same folders, only if publishable).
 
 Or invoke `/session-archiver` to archive a valuable session manually.
 

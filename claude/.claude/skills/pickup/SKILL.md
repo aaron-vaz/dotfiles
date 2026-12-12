@@ -22,9 +22,11 @@ Restore state from a `/checkpoint` KB entry and resume work.
 ~/.agents/kb/search-kb.sh <slug> --all --full
 ```
 
-If that misses (entry moved/renamed), find the file in both stores, then read the path it prints. The pattern also matches a partial/fragment slug:
+If that misses (entry moved/renamed), find the file in both stores, then read the path it prints. The pattern also matches a partial/fragment slug. The `grep`s keep only live entries (store top, `rules/`, `projects/<name>/`):
 ```bash
-find -L ~/.agents/kb/private ~/.agents/kb/entries -path '*/archive' -prune -o -name "*<slug>*.md" -print
+find -L ~/.agents/kb/private ~/.agents/kb/entries -name '.git' -prune -o -type f -name "*<slug>*.md" -print |
+  grep -E '/kb/(private|entries)/((rules|projects/[^./][^/]*)/)?[^./][^/]*\.md$' |
+  grep -vE '/(AGENTS|README)\.md$'
 ```
 
 ### 3. Verify before touching anything

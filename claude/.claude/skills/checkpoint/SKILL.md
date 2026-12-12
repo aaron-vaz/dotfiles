@@ -32,10 +32,12 @@ If an entry for this exact feature/task exists, append a `## Checkpoint <timesta
 ### 3. Otherwise, check for an existing checkpoint file (exact match only)
 
 ```bash
-find -L ~/.agents/kb/private ~/.agents/kb/entries -path '*/archive' -prune -o -name "checkpoint-$PROJECT-$SLUG.md" -print
+find -L ~/.agents/kb/private ~/.agents/kb/entries ~/.agents/kb/archive -name "checkpoint-$PROJECT-$SLUG.md" -print 2>/dev/null
 ```
 
-If it prints a path, append a new `## Checkpoint <timestamp>` section to it. **Never** resolve this with a keyword/tag search instead of the exact filename — `search-kb.sh`'s full-text fallback drops the `--tag` filter on a miss and can match into an unrelated, non-checkpoint KB entry; appending there corrupts it.
+The search includes archived entries, because slugs are unique across the archive too. If the path contains `/archive/`, do not append there and do not create a second file with that name: move it back to its live folder (ask the user first) and append, or pick a new SLUG.
+
+If it prints a live path, append a new `## Checkpoint <timestamp>` section to it. **Never** resolve this with a keyword/tag search instead of the exact filename — `search-kb.sh`'s full-text fallback drops the `--tag` filter on a miss and can match into an unrelated, non-checkpoint KB entry; appending there corrupts it.
 
 If it prints nothing: new file in **`~/.agents/kb/private/projects/<folder>/`** (`mkdir -p` it first), with `<folder>` from the repo mapping in `~/.agents/kb/private/AGENTS.md`. Private is the default because session state routinely names repos/branches/internals; use `entries/projects/<folder>/` only if confirmed to name nothing employer- or private-product-specific. Filing rules: `~/.agents/kb/AGENTS.md`.
 
