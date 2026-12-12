@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mechanical tests for kb-action-reminder.sh (PostToolUse) and kb/kb_reminder.py.
+# Mechanical tests for kb-action-reminder.sh (PreToolUse, PostToolUse) and kb/kb_reminder.py.
 # Everything runs against a fixture KB and a copy of the code in a temp dir, so
 # the "tracked" routes are fixtures too and neither the live KB nor real dedupe
 # state is touched. Set KB_HOOK_PYTHON to run against another interpreter.
@@ -58,7 +58,13 @@ run_raw() { OUT=$(printf '%s' "$1" | /bin/bash "$HOOK" 2>&1); RC=$?; }
 run() { run_raw "$(payload "$@")"; }
 ctx() { [[ -n "$OUT" ]] && printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext'; }
 # Comma-separated actions in the order they were rendered.
-actions() { ctx | sed -n 's/^KB reminders for \(.*\):$/\1/p' | tr '\n' ',' | sed 's/,$//'; }
+headers() { sed -n 's/^KB reminders for \(.*\):$/\1/p' | tr '\n' ',' | sed 's/,$//'; }
+actions() { ctx | headers; }
+# As payload and run, for the event before the command runs.
+pre_payload() { payload "$@" | jq '.hook_event_name="PreToolUse"'; }
+pre() { run_raw "$(pre_payload "$@")"; }
+reason() { [[ -n "$OUT" ]] && printf '%s' "$OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason'; }
+denied() { reason | headers; }
 expect() {  # name command expected-actions
   run "$2"
   check "$1" "$RC:$(actions)" "0:$3"
@@ -83,8 +89,8 @@ expect "T2b: api reviews" "gh api repos/o/r/pulls/12/reviews" review
 expect "T2c: api leading slash, method first" "gh api -X POST /repos/o/r/pulls/12/reviews -f event=COMMENT" review
 expect "T2d: api gh placeholders" "gh api repos/{owner}/{repo}/pulls/3/reviews" review
 expect "T2e: pr create" "gh pr create --fill" pr-create
-expect "T2e2: pr merge" "gh pr merge 12 --squash" pr-merge
-expect "T2e3: pr merge behind a wrapper, with chained work" "cd x && command gh pr merge 12 --squash --delete-branch; gh pr diff 1" "pr-merge,review"
+expect "T2e2: pr merge is silent after the command" "gh pr merge 12 --squash" ""
+expect "T2e3: only the chained work after a pr merge" "cd x && command gh pr merge 12 --squash --delete-branch; gh pr diff 1" review
 expect "T2f: cd, redirect, pipe" "cd x && ./gradlew test 2>&1 | tail -20" gradle
 expect "T2g: env prefix" "FOO=bar BAZ='a b' ./gradlew :mod:test" gradle
 expect "T2h: leading redirect" ">out.log 2>/dev/null ./gradlew check" gradle
@@ -353,6 +359,48 @@ for slug in $(jq -r '.routes[][]' "$KB_SRC/action-routes.json"); do
   [[ -f "$KB_SRC/entries/$slug.md" ]] || MISSING="$MISSING $slug"
 done
 check "T10b: every tracked slug is a public entry" "$MISSING" ""
+
+echo "=== T17: pr merge is denied once, before it runs ==="
+default_routes
+export KB_REMINDER_STATE_DIR="$TMPROOT/state-pre"
+claims() { ls "$KB_REMINDER_STATE_DIR" 2>/dev/null | wc -l | tr -d ' '; }
+for c in "gh pr diff 1" "gh pr create --fill" "./gradlew test" "gh pr view 12" "echo gh pr merge 12" 'git commit -m "gh pr merge 12"'; do
+  pre "$c" p1; silent "T17a: not denied: $c"
+done
+check "T17b: and nothing claimed" "$(claims)" 0
+pre "gh pr merge 12 --squash" p1
+printf '%s' "$OUT" | "$PY" -c 'import json,sys; d=json.loads(sys.stdin.read()); assert list(d)==["hookSpecificOutput"]; o=d["hookSpecificOutput"]; assert sorted(o)==["hookEventName","permissionDecision","permissionDecisionReason"]; assert o["hookEventName"]=="PreToolUse" and o["permissionDecision"]=="deny"' \
+  && ok "T17c: exactly one PreToolUse deny document" || bad "T17c: $OUT"
+check "T17d: reason" "$RC:$(reason)" \
+  "0:This gh pr merge was stopped once so you can check this first; run it again to proceed.
+KB reminders for pr-merge:
+- fx-merge: Merge rule. (full: ~/.agents/kb/search-kb.sh fx-merge --full)"
+pre "gh pr merge 12 --squash" p1; silent "T17e: the retry is not denied"
+run "gh pr merge 12 --squash" p1; silent "T17f: nor shown again after it ran"
+pre "gh pr merge 13" p1; silent "T17g: nor another merge"
+pre "gh pr merge 12" p1 a1; check "T17h: a subagent has its own claim" "$(denied)" pr-merge
+pre "gh pr merge 12" p1 a1; silent "T17i: and is denied once"
+pre "cd x && command gh pr merge 12 --squash; gh pr diff 1" p2
+check "T17j: chained command, only pr-merge in the reason" "$(denied)" pr-merge
+run "gh pr diff 1" p2; check "T17k: the other action still shows after" "$(actions)" review
+run_raw "$(payload "gh pr merge 12 && gh pr diff 1" p3 | jq 'del(.hook_event_name)')"
+check "T17l: no hook_event_name behaves as PostToolUse" "$(actions)" review
+pre "gh pr merge 12"; silent "T17m: no session, never denied"
+run_raw "$(pre_payload "gh pr merge 12" | jq '.session_id=null')"; silent "T17n: null session, never denied"
+run_raw "$(pre_payload "gh pr merge 12" | jq '.session_id=""')"; silent "T17o: empty session, never denied"
+run_raw "$(pre_payload "gh pr merge 12" p4 | jq '.tool_name="Read"')"; silent "T17p: non-Bash tool"
+KB_REMINDER_STATE_DIR="$TMPROOT/state-file" pre "gh pr merge 12" p4
+silent "T17q: state path is a file, never denied"
+KB_REMINDER_STATE_DIR="$TMPROOT/state-ro" pre "gh pr merge 12" p4
+silent "T17r: read-only state dir, never denied"
+export KB_REMINDER_STATE_DIR="$TMPROOT/state-pre-routes"
+routes "$CODE/action-routes.json" '{"pr-merge":[]}'
+pre "gh pr merge 12" p5; silent "T17s: empty route"
+routes "$CODE/action-routes.json" '{"pr-merge":["fx-absent","fx-old"]}'
+pre "gh pr merge 12" p5; silent "T17t: no usable entry"
+check "T17u: neither claimed" "$(claims)" 0
+default_routes
+pre "gh pr merge 12" p5; check "T17v: denies once there is one" "$(denied)" pr-merge
 
 echo ""
 echo "Passed: $PASS  Failed: $FAIL"

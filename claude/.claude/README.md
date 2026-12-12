@@ -40,6 +40,7 @@ Adapted from work config. Minimal foundation — add plugins, MCP servers, and s
 | SessionStart | Always | `kb-session-context.sh` loads brief KB lines for the project, mandatory `critical: true` rules and project navigation |
 | SessionStart | Always | `stale-worktrees-suggest.sh` lists git worktrees that are clean and merged (local refs only, silent otherwise) with the removal commands, and lists apart those whose upstream is gone (confirm the PR merged first); standing permission in KB `remove-merged-clean-worktrees`. Test: `tests/stale-worktrees-mechanical.sh` |
 | PostToolUse/Bash | Review, PR creation, build or test command | `kb-action-reminder.sh` points at the mapped KB entries, once per session+agent+project+action; never blocks |
+| PreToolUse/Bash | `gh pr merge` | `kb-action-reminder.sh` denies it once per session+agent+project with the mapped KB entries as the reason, so they are read before the merge; running it again proceeds. Never denies without recording the claim |
 | Notification | `idle_prompt` | macOS notification when waiting for input |
 | PreToolUse/Bash | `git commit` | Pre-commit review suggestion, planning file check, git usage validation |
 | PostToolUse/Edit+Write | After file edits | Async: runs tests |

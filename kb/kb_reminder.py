@@ -1,10 +1,13 @@
-"""PostToolUse(Bash) hook: point at the standing KB entries for the action just run.
+"""PreToolUse and PostToolUse(Bash) hook: point at the standing KB entries for the action being run.
 
 Standard library only; must run on Python 3.9.
 
     kb_reminder.py hook --kb-root DIR < payload.json
 
-Prints nothing or one JSON document, and always exits 0. The command is only
+Prints nothing or one JSON document, and always exits 0. A pr-merge reminder is
+useless after the merge, and added context only arrives with the tool result, so
+PreToolUse denies that command once per claim and gives the reminder as the
+reason. Every other action is added as context after it ran. The command is only
 ever read as text. Anything the scanner cannot split with confidence yields no
 reminder, because a wrong reminder costs more context than a missing one.
 
@@ -47,6 +50,7 @@ _GRADLE_TASK = re.compile(r"(build|test|check|assemble)([A-Z].*)?|.*(Test|Tests|
 # Shaped like build tasks, but they only delete test output or print a report.
 _GRADLE_NOT_WORK = frozenset(("buildEnvironment", "buildHealth", "cleanTest"))
 _MAKE_VALUE_FLAGS = frozenset(("-C", "-f", "-I", "-o", "-W"))
+_STOPPED_ONCE = "This gh pr merge was stopped once so you can check this first; run it again to proceed."
 
 
 class Reject(Exception):
@@ -502,20 +506,21 @@ def _claim_path(identity, action):
     return os.path.join(state, hashlib.sha256(key).hexdigest())
 
 
-def _claim(path):
-    """False only if someone else holds the claim; an unusable state dir must not mute the hook."""
+def _claim(path, strict):
+    """False if someone else holds the claim. An unusable state dir must not mute a reminder, but with
+    strict (a deny follows) True only if this call recorded the claim, so nothing is denied twice."""
     try:
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
         # makedirs raises this too, when the state dir path is a regular file.
-        return not os.path.isfile(path)
+        return not strict and not os.path.isfile(path)
     except OSError:
-        pass
+        return not strict
     return True
 
 
-def build_context(payload, kb_root):
+def build_context(payload, kb_root, pre):
     if payload.get("tool_name") != "Bash":
         return ""
     tool_input = payload.get("tool_input")
@@ -528,7 +533,8 @@ def build_context(payload, kb_root):
         return ""
 
     routes = load_routes(kb_root)
-    actions = [action for action in actions if routes.get(action)]
+    # pr-merge belongs to PreToolUse and everything else to PostToolUse, so nothing shows twice.
+    actions = [action for action in actions if (action == "pr-merge") == pre and routes.get(action)]
     if not actions:
         return ""
 
@@ -561,8 +567,10 @@ def build_context(payload, kb_root):
                     agent if isinstance(agent, str) and agent else "main",
                     kbentry.resolve_project(cwd if isinstance(cwd, str) else ""),
                 )
-            if not _claim(_claim_path(identity, action)):
+            if not _claim(_claim_path(identity, action), strict=pre):
                 continue
+        elif pre:
+            continue
         context += separator + block
     return context
 
@@ -574,9 +582,14 @@ def main(argv=None):
         parser.add_argument("--kb-root", required=True)
         args = parser.parse_args(argv)
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-        context = build_context(payload, args.kb_root)
+        pre = payload.get("hook_event_name") == "PreToolUse"
+        context = build_context(payload, args.kb_root, pre)
         if context:
-            output = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}
+            if pre:
+                fields = {"permissionDecision": "deny", "permissionDecisionReason": _STOPPED_ONCE + "\n" + context}
+            else:
+                fields = {"additionalContext": context}
+            output = {"hookSpecificOutput": dict(fields, hookEventName="PreToolUse" if pre else "PostToolUse")}
             # ensure_ascii (the default) keeps the print safe under LANG=C.
             sys.stdout.write(json.dumps(output, separators=(",", ":")) + "\n")
     except BaseException:

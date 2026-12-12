@@ -8,7 +8,7 @@ Shared agent knowledge base, used from `~/.agents/kb`. Public entries are in `en
 |-------|------|---------------------|
 | Markdown entries | the only authoritative data | - |
 | SQLite and TSV caches | `index.tsv` and `index.db` (keyword); an optional semantic index under `~/.cache/agent-kb` | rebuilt from the Markdown |
-| Hooks | mandatory rules and project navigation at session start, reminders after some shell commands | search still works |
+| Hooks | mandatory rules and project navigation at session start, reminders around some shell commands | search still works |
 
 They are independent: embeddings never decide what is mandatory (only `critical: true` does), and the hooks never need the semantic venv.
 
@@ -88,17 +88,19 @@ Prints up to 8 brief lines for the current project (shell only), then, with Pyth
 
 Rules and navigation come from separate calls, rules first, so slow or failing navigation never loses them. Mandatory rules are never truncated. If they exceed the budget, navigation is dropped and `audit-kb.sh` warns.
 
-### After shell commands: `kb-action-reminder.sh`
+### Around shell commands: `kb-action-reminder.sh`
 
-A PostToolUse(Bash) hook that adds pointers to mapped entries after these actions:
+A PreToolUse and PostToolUse(Bash) hook that points at mapped entries for these actions:
 
-| Action | Commands |
-|--------|----------|
-| `review` | `gh pr diff`, `gh pr review`, `gh api .../pulls/N/reviews` |
-| `pr-create` | `gh pr create` |
-| `pr-merge` | `gh pr merge` |
-| `gradle` | `gradle`/`gradlew` build, test, check and assemble tasks, including camelCase forms such as `testDebugUnitTest` or `integrationTest` |
-| `test-other` | pytest, cargo/go/npm/yarn/pnpm test, make test/check |
+| Action | Commands | Shown |
+|--------|----------|-------|
+| `review` | `gh pr diff`, `gh pr review`, `gh api .../pulls/N/reviews` | after |
+| `pr-create` | `gh pr create` | after |
+| `pr-merge` | `gh pr merge` | before: the command is denied once |
+| `gradle` | `gradle`/`gradlew` build, test, check and assemble tasks, including camelCase forms such as `testDebugUnitTest` or `integrationTest` | after |
+| `test-other` | pytest, cargo/go/npm/yarn/pnpm test, make test/check | after |
+
+Added context only reaches the model with the tool result, too late for a merge. So PreToolUse denies the first `gh pr merge`, with the entries as the reason; nothing in that shell command runs, and running it again goes through. It never denies without a session id or when it cannot write the claim file, and then the `pr-merge` reminder is not shown at all. Nothing else is ever denied, and the hook never approves a command.
 
 Before starting Python, the launcher greps the whole hook payload (not just the command) for a supported tool word; a payload with none exits without Python. The classifier sees through the wrapper prefixes `time`, `nice`, `env`, `command`, `sudo` and `!`. An assignment whose value is one `$(...)`, such as `NAME=$(gh pr create ...)`, is classified one level deep. Gradle tasks are matched one at a time on the last `:` segment; `buildEnvironment`, `help`, `tasks` and `dependencies` do not trigger. Loops, subshells, groups and `eval`/`bash -c` are deliberately not classified; neither are background jobs or process substitution. Such commands produce nothing. A mapped entry that is missing or not active is skipped.
 
@@ -116,7 +118,7 @@ Tested with Claude Code only. The hooks see shell commands Claude Code runs, inc
 
 ## Disabling
 
-- A hook: remove its entry from `claude/.claude/settings.json`.
+- A hook: remove its entries from `claude/.claude/settings.json`.
 - One route: set the action to `[]` in the local routes file. Deleting that file restores the tracked routes.
 - Semantic search: skip `setup-semantic.sh`, or remove the venv and cache.
 

@@ -1,8 +1,11 @@
 #!/bin/bash
-# PostToolUse(Bash): after a review, PR creation or Gradle build command, add the
-# matching KB entries as additionalContext. Logic and routes: kb/kb_reminder.py.
+# PreToolUse and PostToolUse(Bash), registered for both. After a review, PR creation,
+# build or test command, add the matching KB entries as additionalContext. Before a
+# gh pr merge, deny it once with the entries as the reason, so they are read before
+# the merge. Logic and routes: kb/kb_reminder.py.
 #
-# Never blocks and ALWAYS exits 0; without the script or a Python >= 3.9 it is silent.
+# Never denies anything else, or without recording that it did. ALWAYS exits 0;
+# without the script or a Python >= 3.9 it is silent.
 
 KB_DIR="${KB_ROOT:-${HOME:-}/.agents/kb}"
 SCRIPT="$KB_DIR/kb_reminder.py"

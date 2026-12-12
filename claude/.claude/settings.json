@@ -151,6 +151,11 @@
           {
             "type": "command",
             "command": "~/.claude/hooks/validate-test-scope.sh"
+          },
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/kb-action-reminder.sh",
+            "timeout": 10
           }
         ]
       }
