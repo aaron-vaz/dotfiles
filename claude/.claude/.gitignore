@@ -15,3 +15,11 @@ logs/
 
 # machine-synced cloud skills (regenerated)
 skills/synced/
+skills/.trash/
+*.bak
+
+# installed by the AWS skill installer (regenerated)
+skills/amazon-bedrock/
+skills/aws-*/
+skills/launch-with-aws/
+skills/signing-in-to-aws/
