@@ -1,5 +1,24 @@
 #!/bin/sh
 
+# Omarchy's ~/.config/tmux/tmux.conf loads after ~/.tmux.conf and overrides it; keep it once as
+# <name>.pre-dotfiles. tmux reads both of these paths.
+if test "$(uname)" = Linux
+then
+  for xdg_conf in "${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tmux.conf" "$HOME/.config/tmux/tmux.conf"
+  do
+    if test -f "$xdg_conf" && test ! -L "$xdg_conf"
+    then
+      backup="$xdg_conf.pre-dotfiles"
+      if test -e "$backup" || test -L "$backup"
+      then
+        backup="$backup.$(date +%Y%m%d%H%M%S)"
+      fi
+      mv "$xdg_conf" "$backup"
+      echo "moved existing $xdg_conf to $backup"
+    fi
+  done
+fi
+
 # the global git config rewrites https://github.com/ to ssh, and a fresh machine has no ssh key
 if test ! -d ~/.tmux/plugins/tpm
 then

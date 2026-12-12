@@ -15,6 +15,39 @@ set -g extended-keys-format csi-u
 set -g allow-passthrough on
 set-environment -g TERM_PROGRAM ghostty
 
+# Prefix: C-Space, with C-b still working
+set -g prefix C-Space
+set -g prefix2 C-b
+bind -N "Send prefix" C-Space send-prefix
+
+# New windows and splits open in the current pane's directory
+bind -N "Create window" c new-window -c "#{pane_current_path}"
+bind -N "Split pane vertically" '"' split-window -v -c "#{pane_current_path}"
+bind -N "Split pane horizontally" % split-window -h -c "#{pane_current_path}"
+
+# Vi mode for copy
+setw -g mode-keys vi
+bind -N "Begin selection" -T copy-mode-vi v send -X begin-selection
+bind -N "Copy selection" -T copy-mode-vi y send -X copy-selection-and-cancel
+
+# Clipboard
+set -g set-clipboard on
+set -as terminal-features ",*:clipboard"
+
+# Close the gap when a window is closed
+set -g renumber-windows on
+
+# Switch windows without the prefix
+bind -N "Switch to window 1" -n M-1 select-window -t 1
+bind -N "Switch to window 2" -n M-2 select-window -t 2
+bind -N "Switch to window 3" -n M-3 select-window -t 3
+bind -N "Switch to window 4" -n M-4 select-window -t 4
+bind -N "Switch to window 5" -n M-5 select-window -t 5
+bind -N "Switch to window 6" -n M-6 select-window -t 6
+bind -N "Switch to window 7" -n M-7 select-window -t 7
+bind -N "Switch to window 8" -n M-8 select-window -t 8
+bind -N "Switch to window 9" -n M-9 select-window -t 9
+
 # Local config
 if-shell "[ -f ~/.tmux.conf.local ]" 'source ~/.tmux.conf.local'
 
@@ -52,3 +85,6 @@ if "test ! -d ~/.tmux/plugins/tpm" \
 
 # Initialize TMUX plugin manager
 run '~/.tmux/plugins/tpm/tpm'
+
+# tmux-sensible unbinds C-b when the prefix differs, so restore C-b C-b after the plugins load
+bind -N "Send secondary prefix" C-b send-prefix -2
