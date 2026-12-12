@@ -31,8 +31,9 @@ Reason: most worktree workflows exist precisely because the branch isn't checked
 
 ## Worktree Cleanup
 
-A worktree is removable when it is clean (no changes, no untracked files) and merged (strictly behind the default branch tip, so a just-created worktree at the tip is not removable, or its upstream is gone). Aaron's standing permission: remove those without asking, with `git worktree remove <path>` then `git branch -d <branch>` (never `-D`, never `--force`) and `git worktree prune`.
-- Do it when a PR merges and when the SessionStart hook `stale-worktrees-suggest.sh` lists them. A squash merge is not an ancestor: check `gh pr list --state merged --head <branch>`.
+A worktree is removable when it is clean (no changes, no untracked files) and merged: HEAD reaches the default branch through a merge's side parent. A HEAD on its first-parent line (the tip, or a stale start point) has no commits of its own, so Git alone does not prove that it is merged: a merged PR does. Aaron's standing permission: remove those without asking, with `git worktree remove <path>` then `git branch -d <branch>` (never `-D`, never `--force`) and `git worktree prune`.
+- `git worktree remove` also deletes ignored files, so check `git status --ignored` for anything worth keeping.
+- Do it when a PR merges and when the SessionStart hook `stale-worktrees-suggest.sh` lists them. A gone upstream, or a squash, rebase or fast-forward merge, is not proof by itself: run `gh pr list --state merged --head <branch>`, remove if it shows a merged PR, else ask.
 - Ask first for dirty, unpushed or unknown ones. Never remove the current session's worktree or the main checkout. KB: `remove-merged-clean-worktrees`.
 
 ## Anti-Patterns
