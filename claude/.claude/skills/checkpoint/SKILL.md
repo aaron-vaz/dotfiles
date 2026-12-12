@@ -32,10 +32,10 @@ If an entry for this exact feature/task exists, append a `## Checkpoint <timesta
 ### 3. Otherwise, check for an existing checkpoint file (exact match only)
 
 ```bash
-find -L ~/.agents/kb/private ~/.agents/kb/entries ~/.agents/kb/archive -name "checkpoint-$PROJECT-$SLUG.md" -print 2>/dev/null
+find -L ~/.agents/kb/private ~/.agents/kb/entries -name "checkpoint-$PROJECT-$SLUG.md" -print 2>/dev/null
 ```
 
-The search includes archived entries, because slugs are unique across the archive too. If the path contains `/archive/`, do not append there and do not create a second file with that name: move it back to its live folder (ask the user first) and append, or pick a new SLUG.
+The search includes archived entries, because slugs are unique across the archive too. If the path contains `/archive/`, do not append there and do not create a second file with that name: move it back to `projects/<folder>/` in the same store (ask the user first) and append, or pick a new SLUG.
 
 If it prints a live path, append a new `## Checkpoint <timestamp>` section to it. **Never** resolve this with a keyword/tag search instead of the exact filename — `search-kb.sh`'s full-text fallback drops the `--tag` filter on a miss and can match into an unrelated, non-checkpoint KB entry; appending there corrupts it.
 

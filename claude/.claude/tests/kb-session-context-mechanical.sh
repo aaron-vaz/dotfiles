@@ -35,7 +35,7 @@ NAV="## KB navigation for 'demo'"
 
 new_kb() {
   export KB_ROOT="$TMPROOT/$1"
-  mkdir -p "$KB_ROOT/entries" "$KB_ROOT/private" "$KB_ROOT/archive/entries" "$KB_ROOT/archive/private"
+  mkdir -p "$KB_ROOT/entries" "$KB_ROOT/private" "$KB_ROOT/entries/archive"
   mkdir -p "$KB_ROOT/entries/rules" "$KB_ROOT/private/projects/demo" "$KB_ROOT/private/archive/rules"
   local f
   for f in search-kb.sh kbentry.py kb_context.py audit-kb.sh; do ln -s "$REPO_KB/$f" "$KB_ROOT/$f"; done
@@ -108,7 +108,7 @@ done
 entry private/crit-private reference active "critical: true" "project: demo"
 entry entries/crit-elsewhere feedback active "critical: true" "project: elsewhere"
 entry entries/crit-stale feedback stale "critical: true"
-entry archive/entries/crit-archived feedback active "critical: true"
+entry entries/archive/crit-archived feedback active "critical: true"
 entry entries/crit-false feedback active "critical: false"
 entry entries/nav-one project active "project: demo"
 for budget in 6000 300 0; do
@@ -139,7 +139,7 @@ entry entries/other-project project active "project: demo2"
 entry entries/a-plan plan active "project: demo"
 entry entries/a-feedback feedback active "project: demo"
 entry entries/a-stale project stale "project: demo"
-entry archive/entries/an-archived project active "project: demo"
+entry entries/archive/an-archived project active "project: demo"
 printf 'no frontmatter\n' > "$KB_ROOT/entries/broken.md"
 OUT="$(ctx 2>&1)"
 [[ "$OUT" == "$NAV (read a section: ~/.agents/kb/search-kb.sh <slug> --section <heading>)"* ]] && ok "T4a: nav header only, broken entry silent" || bad "T4a: $OUT"

@@ -26,7 +26,7 @@ class KbTestCase(unittest.TestCase):
         self.root = os.path.join(self.tmp, "kb")
         self.private = os.path.join(self.root, "private")
         self.cache = os.path.join(self.tmp, "cache")
-        for store in ("entries", "private", "archive/entries", "archive/private"):
+        for store in ("entries", "private", "entries/archive", "private/archive"):
             os.makedirs(os.path.join(self.root, store))
         self.env = dict(os.environ, KB_SEMANTIC_CACHE=self.cache, KB_SEMANTIC_EMBEDDER="fake",
                         KB_SEMANTIC_STATS="1")
@@ -306,8 +306,8 @@ class RankingTest(KbTestCase):
         self.entry("live")
         self.entry("finished", status="completed")
         self.entry("roadmap", type="plan")
-        self.entry("old", store="archive/entries", status="completed")
-        self.entry("old-plan", store="archive/private", type="plan")
+        self.entry("old", store="entries/archive", status="completed")
+        self.entry("old-plan", store="private/archive", type="plan")
 
         # When
         default = self.slugs("filler")
@@ -351,7 +351,7 @@ class RankingTest(KbTestCase):
         for number in range(4):
             self.entry("plan-{}".format(number), body="zebra zebra\n", description="zebra", type="plan")
             self.entry("old-{}".format(number), body="zebra zebra\n", description="zebra",
-                       store="archive/entries")
+                       store="entries/archive")
         self.entry("live", body="zebra among many other unrelated words about gardens and rivers\n")
 
         for mode in ("hybrid", "semantic"):

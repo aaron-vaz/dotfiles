@@ -76,13 +76,14 @@ check "audit: clean layout exits 0" \
 
 new_kb duplicate
 write_entry private/archive/rules/a.md feedback
-# The legacy archive counts too.
-write_entry archive/private/b.md project
+write_entry private/archive/projects/demo/b.md project
+# kb/archive is outside both stores.
+write_entry archive/private/a.md project
 audit
 check "audit: duplicate slug fails" \
   '$RC -eq 1' \
   '$OUT == *"DUPLICATE SLUG: a (entries/rules/a.md, private/archive/rules/a.md)"*' \
-  '$OUT == *"DUPLICATE SLUG: b (private/projects/demo/b.md, archive/private/b.md)"*' \
+  '$OUT == *"DUPLICATE SLUG: b (private/projects/demo/b.md, private/archive/projects/demo/b.md)"*' \
   '$OUT == *"Duplicate slugs (FAILS audit): 2"*'
 
 new_kb unfiled

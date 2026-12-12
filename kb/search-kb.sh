@@ -77,7 +77,6 @@
 # store_dirs and EXCLUDED_NAMES in kbentry.py):
 #   live      S/*.md  S/rules/*.md  S/projects/*/*.md
 #   archived  S/archive/*.md  S/archive/rules/*.md  S/archive/projects/*/*.md
-# plus, archived, $KB_ROOT/archive/entries/*.md and $KB_ROOT/archive/private/*.md.
 # Never S/sources/, deeper folders, hidden names, AGENTS.md or README.md.
 # Column 8 of index.tsv is the path relative to the store root; an entry's slug is
 # always its file name minus .md, wherever it is filed.
@@ -95,8 +94,6 @@ PUBLIC_DIR="$KB_ROOT/entries"
 PRIVATE_DIR="${KB_PRIVATE_DIR:-$KB_ROOT/private}"
 INDEX="$KB_ROOT/index.tsv"
 INDEX_DB="$KB_ROOT/index.db"
-ARCHIVE_PUBLIC_DIR="$KB_ROOT/archive/entries"
-ARCHIVE_PRIVATE_DIR="$KB_ROOT/archive/private"
 # Bump when the index.db schema or chunking changes: forces a rebuild.
 DB_SCHEMA=2
 # An index.tsv with any other header line is from another layout and is rebuilt.
@@ -197,14 +194,13 @@ if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true ]]; then
 fi
 
 # Sets FOLDERS to the folders of one store that the allowlist reads, existing or not.
-#   $1=store dir  $2=live|archive|flat (flat = the top only, for $KB_ROOT/archive/)
+#   $1=store dir  $2=live|archive
 # It sets a global instead of printing: a writer with a child of its own gets SIGCHLD
 # while blocked on a pipe, and bash 3.2 then drops the line ("Interrupted system call").
 set_folders() {
   local root="$1"
   [[ "$2" == archive ]] && root="$1/archive"
   FOLDERS=("$root")
-  [[ "$2" == flat ]] && return 0
   # A glob skips hidden names. With no project folder it stays literal, which the
   # callers' -d and -f guards drop.
   FOLDERS+=("$root/rules" "$root"/projects/*)
@@ -393,8 +389,6 @@ build_db() {
     emit_db_sql "$PRIVATE_DIR" private 0 live
     emit_db_sql "$PUBLIC_DIR" public 1 archive
     emit_db_sql "$PRIVATE_DIR" private 1 archive
-    emit_db_sql "$ARCHIVE_PUBLIC_DIR" public 1 flat
-    emit_db_sql "$ARCHIVE_PRIVATE_DIR" private 1 flat
     echo "COMMIT;"
   } | sqlite3 -batch -init /dev/null "$tmpdb" || { rm -f "$tmpdb" "$marker"; echo "index.db build failed" >&2; exit 1; }
   publish_index "$tmpdb" "$INDEX_DB" "$marker"
@@ -408,8 +402,7 @@ ensure_db() {
   if [[ "$REBUILD" != true && -f "$INDEX_DB" ]]; then
     scan_corpus "$INDEX_DB" \
       "$PUBLIC_DIR" live "$PRIVATE_DIR" live \
-      "$PUBLIC_DIR" archive "$PRIVATE_DIR" archive \
-      "$ARCHIVE_PUBLIC_DIR" flat "$ARCHIVE_PRIVATE_DIR" flat
+      "$PUBLIC_DIR" archive "$PRIVATE_DIR" archive
     stored=$(sqlite3 -batch -init /dev/null "$INDEX_DB" "PRAGMA user_version; SELECT count(*) FROM entries;" 2>/dev/null | tr '\n' ' ' || true)
     [[ -z "$CORPUS_NEWER" && "$stored" == "$DB_SCHEMA $CORPUS_COUNT " ]] && return 0
   fi
@@ -660,18 +653,15 @@ function brief_line(  slug, mark) {
   return sprintf("%s%s | %s | [%s] | %s", mark, $1, slug, $4, $7)
 }'
 
-# The file path of the row in $0. Column 8 is relative to the store, except on a row
-# from $KB_ROOT/archive/ (archived, bare file name; only the FTS query returns those).
-PATH_FN='function entry_path(  d) {
-  if ($10 == 1 && $8 !~ /\//) d = ($9 == "private") ? apriv : apub
-  else d = ($9 == "private") ? priv : pub
-  return d "/" $8
+# The file path of the row in $0. Column 8 is relative to the store.
+PATH_FN='function entry_path() {
+  return (($9 == "private") ? priv : pub) "/" $8
 }'
 
 # Result rows -> "<P|-><path>" lines, one per entry. The one-char marker says
 # whether the entry is private.
 row_paths() {
-  awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" -v apub="$ARCHIVE_PUBLIC_DIR" -v apriv="$ARCHIVE_PRIVATE_DIR" "$PATH_FN"'{
+  awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" "$PATH_FN"'{
     printf "%s%s\n", ($9 == "private" ? "P" : "-"), entry_path()
   }'
 }
@@ -742,7 +732,7 @@ elif [[ "$MODE" == "medium" ]]; then
   # Medium: the exact brief line, then the `## ` headings, then the size in KB.
   # awk emits "<marker><path><TAB><brief line>"; the loop splits on the first tab
   # with parameter expansion, not `read` (see the NOTE above).
-  echo "$results" | awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" -v apub="$ARCHIVE_PUBLIC_DIR" -v apriv="$ARCHIVE_PRIVATE_DIR" "$BRIEF_FN$PATH_FN"'{
+  echo "$results" | awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" "$BRIEF_FN$PATH_FN"'{
     printf "%s%s\t%s\n", ($9 == "private" ? "P" : "-"), entry_path(), brief_line()
   }' | while IFS= read -r line; do
     path="${line%%$'\t'*}"

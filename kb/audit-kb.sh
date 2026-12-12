@@ -199,9 +199,6 @@ slug_dirs=()
 for dir in "${SCAN_DIRS[@]}"; do
   slug_dirs+=("$dir" "$dir/rules" "$dir"/projects/* "$dir/archive" "$dir/archive/rules" "$dir"/archive/projects/*)
 done
-# Legacy archive folders, outside the stores.
-[[ "$VISIBILITY" == "private" ]] || slug_dirs+=("$KB_ROOT/archive/entries")
-[[ "$VISIBILITY" == "public" ]] || slug_dirs+=("$KB_ROOT/archive/private")
 
 duplicates=$(
   for folder in "${slug_dirs[@]}"; do

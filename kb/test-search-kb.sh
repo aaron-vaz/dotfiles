@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-search-kb.sh — smoke tests for search-kb.sh.
-# Copies the script into a temp KB with fixture entries/, private/ and archive/, so
+# Copies the script into a temp KB with fixture entries/ and private/, so
 # the real KB, its index files and its usage.log are never touched.
 # Usage: bash test-search-kb.sh
 
@@ -21,7 +21,7 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/home" "$WORK/tmp"
 export HOME="$WORK/home" TMPDIR="$WORK/tmp" XDG_STATE_HOME="$WORK/home/state" GIT_CEILING_DIRECTORIES="$WORK"
 KB="$WORK/kb"
-mkdir -p "$KB/entries" "$KB/private" "$KB/archive/entries" "$KB/archive/private"
+mkdir -p "$KB/entries" "$KB/private"
 cp "$SCRIPT_DIR/search-kb.sh" "$KB/search-kb.sh"
 export KB_USAGE_LOG="$WORK/usage.log"
 SEARCH="$KB/search-kb.sh"
@@ -53,11 +53,11 @@ write_entry private gamma-signup-flow project active "workflow, auth" \
   "Signup flow notes." \
   "## Context
 The confirmation email must be verified before first login."
-write_entry archive/entries epsilon-archived-public project done "legacy" \
+write_entry entries/archive/projects/demo epsilon-archived-public project done "legacy" \
   "An archived public entry." \
   "## Notes
 The zeppelin dirigible prototype was cancelled."
-write_entry archive/private zeta-archived-private project done "infra" \
+write_entry private/archive/projects/demo zeta-archived-private project done "infra" \
   "Archived private decision." \
   "## Decision
 Fargate was chosen over bare instances."
@@ -344,10 +344,13 @@ assert_equals "layout: store archive hidden by default (listed with flag, privat
 out=$("$SEARCH" "theta-archived-log" --include-archive --full 2>&1)
 assert_contains "layout: store archive hidden by default (read with flag)" "$out" "narwhal"
 
-out=$("$SEARCH" "epsilon-archived-public" --include-archive --full 2>&1)
-assert_contains "layout: legacy archive still read" "$out" "zeppelin"
-out=$("$SEARCH" "zeta-archived-private" --include-archive --full 2>&1)
-assert_contains "layout: legacy archive still read (private)" "$out" "Fargate was chosen"
+# kb/archive/ is outside both stores.
+write_entry archive/entries kappa-outside-public project done "layout" "Outside the stores." "## Notes
+The axolotl record."
+write_entry archive/private lambda-outside-private project done "layout" "Outside the stores." "## Notes
+The axolotl record."
+out=$("$SEARCH" "axolotl" --include-archive --all --brief 2>&1 || true)
+assert_not_contains "layout: kb/archive is ignored" "$out" "-outside-"
 
 # alpha-testing-guide has a "## Rules" heading, so it is the one real hit.
 out=$("$SEARCH" "rules" --exact --all --brief 2>&1)

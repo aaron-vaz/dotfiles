@@ -275,7 +275,7 @@ def _store_roots(kb_root, private_dir) -> List[Tuple[str, str]]:
 def iter_corpus(kb_root, private_dir=None, include_archive: bool = False) -> Iterator[Tuple[Union[Entry, EntryError], str, bool]]:
     """*.md of each store_dirs folder, by folder then name. Parse errors are yielded, not raised.
 
-    Archived entries follow the live ones: each store's archive/, then kb_root/archive/.
+    Archived entries, from each store's archive/, follow the live ones.
     """
     stores = _store_roots(kb_root, private_dir)
     states = (False, True) if include_archive else (False,)
@@ -285,11 +285,6 @@ def iter_corpus(kb_root, private_dir=None, include_archive: bool = False) -> Ite
         for store_root, visibility in stores
         for directory in store_dirs(store_root, archived)
     ]
-    if include_archive:
-        legacy = os.path.join(os.fspath(kb_root), "archive")
-        folders.append((os.path.join(legacy, "entries"), "public", True))
-        folders.append((os.path.join(legacy, "private"), "private", True))
-
     for directory, visibility, archived in folders:
         try:
             names = sorted(os.listdir(directory))

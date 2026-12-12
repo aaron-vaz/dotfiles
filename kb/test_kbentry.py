@@ -230,8 +230,8 @@ class CorpusTest(TempDirTest):
         self.write("real-private/p.md", FRONTMATTER)
         self.write("real-private/sources/nested.md", FRONTMATTER)
         os.symlink(os.path.join(self.root, "real-private"), os.path.join(self.root, "kb", "private"))
-        self.write("kb/archive/entries/old.md", FRONTMATTER)
-        self.write("kb/archive/private/older.md", FRONTMATTER)
+        self.write("kb/entries/archive/old.md", FRONTMATTER)
+        self.write("kb/private/archive/older.md", FRONTMATTER)
         kb_root = os.path.join(self.root, "kb")
 
         def summary(**kwargs):
@@ -317,7 +317,6 @@ class CorpusTest(TempDirTest):
         # Given
         self.write("kb/private/archive/projects/demo/a.md", FRONTMATTER)
         self.write("kb/entries/archive/rules/b.md", FRONTMATTER)
-        self.write("kb/archive/private/legacy.md", FRONTMATTER)
 
         # When
         live = self.summary()
@@ -329,10 +328,20 @@ class CorpusTest(TempDirTest):
             [
                 ("b.md", "Entry", "public", True),
                 ("a.md", "Entry", "private", True),
-                ("legacy.md", "Entry", "private", True),
             ],
             everything,
         )
+
+    def test_legacy_archive_is_ignored(self):
+        # Given
+        self.write("kb/archive/entries/old.md", FRONTMATTER)
+        self.write("kb/archive/private/older.md", FRONTMATTER)
+
+        # When
+        found = self.summary(include_archive=True)
+
+        # Then
+        self.assertEqual([], found)
 
     def test_find_live_entry(self):
         # Given
@@ -340,10 +349,9 @@ class CorpusTest(TempDirTest):
         rule = self.write("kb/entries/rules/r.md", FRONTMATTER)
         project = self.write("kb/private/projects/demo/p.md", FRONTMATTER)
         self.write("kb/private/archive/rules/shelved.md", FRONTMATTER)
-        self.write("kb/archive/private/legacy.md", FRONTMATTER)
         self.write("kb/private/AGENTS.md", FRONTMATTER)
         elsewhere = self.write("elsewhere/rules/e.md", FRONTMATTER)
-        cases = {"r": rule, "p": project, "shelved": None, "legacy": None, "AGENTS": None, "absent": None}
+        cases = {"r": rule, "p": project, "shelved": None, "AGENTS": None, "absent": None}
 
         for slug, expected in cases.items():
             with self.subTest(slug):
