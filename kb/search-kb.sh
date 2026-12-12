@@ -591,8 +591,8 @@ elif [[ -n "$QUERY" ]]; then
   # not all in the index row) is unioned in at the bottom of the ranking. It used
   # to run only when the index had zero hits, so a query with one weak index
   # match hid every entry whose body was the real answer.
-  # Matched on visibility AND basename — basename alone can hit the wrong row
-  # once the same filename exists in both stores.
+  # Matched on visibility AND path — the path alone can hit the wrong row once the
+  # same file exists in both stores.
   body_keys=$(body_hit_keys | tr '\n' '\037')
   terms_joined=$(printf '%s\037' "${TERMS[@]}")
   # Score: per term 2 if it is in name/slug/description, else 1 (tags or any other
