@@ -18,25 +18,40 @@ success () {
 info 'setting up opencode config directory'
 mkdir -p ~/.config/opencode
 
+# Omarchy writes its own opencode.json as a regular file; keep it once as
+# <name>.pre-dotfiles before the link replaces it.
+link_file () {
+  target="$2"
+  if [ -f "$target" ] && [ ! -L "$target" ]; then
+    backup="$target.pre-dotfiles"
+    if [ -e "$backup" ] || [ -L "$backup" ]; then
+      backup="$backup.$(date +%Y%m%d%H%M%S)"
+    fi
+    mv "$target" "$backup"
+    info "moved existing $target to $backup"
+  fi
+  ln -sf "$1" "$target"
+}
+
 info 'symlinking opencode configuration'
 
 if [ -f "$DOTFILES_ROOT/opencode/.opencode/AGENTS.md" ]; then
-  ln -sf "$DOTFILES_ROOT/opencode/.opencode/AGENTS.md" ~/.config/opencode/AGENTS.md
+  link_file "$DOTFILES_ROOT/opencode/.opencode/AGENTS.md" ~/.config/opencode/AGENTS.md
   success 'AGENTS.md symlinked'
 fi
 
 if [ -f "$DOTFILES_ROOT/opencode/.opencode/settings.json" ]; then
-  ln -sf "$DOTFILES_ROOT/opencode/.opencode/settings.json" ~/.config/opencode/settings.json
+  link_file "$DOTFILES_ROOT/opencode/.opencode/settings.json" ~/.config/opencode/settings.json
   success 'settings.json symlinked'
 fi
 
 if [ -f "$DOTFILES_ROOT/opencode/.opencode/opencode.json" ]; then
-  ln -sf "$DOTFILES_ROOT/opencode/.opencode/opencode.json" ~/.config/opencode/opencode.json
+  link_file "$DOTFILES_ROOT/opencode/.opencode/opencode.json" ~/.config/opencode/opencode.json
   success 'opencode.json symlinked'
 fi
 
 if [ -f "$DOTFILES_ROOT/opencode/.opencode/oh-my-opencode.json" ]; then
-  ln -sf "$DOTFILES_ROOT/opencode/.opencode/oh-my-opencode.json" ~/.config/opencode/oh-my-opencode.json
+  link_file "$DOTFILES_ROOT/opencode/.opencode/oh-my-opencode.json" ~/.config/opencode/oh-my-opencode.json
   success 'oh-my-opencode.json symlinked'
 fi
 
