@@ -9,7 +9,8 @@ install_plugin() {
     return
   fi
 
-  git clone --depth 1 "https://github.com/$plugin.git" "$location/$plugin"
+  # public repo: ignore the global gitconfig, whose github.com -> git@github.com: rewrite needs an SSH key
+  GIT_CONFIG_GLOBAL=/dev/null git clone --depth 1 "https://github.com/$plugin.git" "$location/$plugin"
 }
 
 plugin_dir=zsh-plugins/.plugins
@@ -40,4 +41,18 @@ echo ""
 echo "\033[00;32m──›\033[0m installing Starship prompt"
 echo ""
 
-sh -c "$(curl -fsSL https://starship.rs/install.sh)"
+# Omarchy and other distros ship starship: keep that one
+if command -v starship > /dev/null 2>&1
+then
+  echo "starship is already installed"
+  exit 0
+fi
+
+# -y skips the prompt; on Linux install into ~/.local/bin, which needs no sudo
+if [ "$(uname)" = Linux ]
+then
+  mkdir -p "$HOME/.local/bin"
+  sh -c "$(curl -fsSL https://starship.rs/install.sh)" -- -y -b "$HOME/.local/bin"
+else
+  sh -c "$(curl -fsSL https://starship.rs/install.sh)" -- -y
+fi
