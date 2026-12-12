@@ -32,7 +32,9 @@ set-option -g repeat-time 0
 # Removes ESC delay
 set -sg escape-time 0
 
-# List of plugins
+# List of plugins. @tpm_plugins, not @plugin: TPM reads @plugin lines from a file, and only from
+# ~/.config/tmux/tmux.conf when that exists (Omarchy ships one), never from ~/.tmux.conf. It reads
+# @tpm_plugins from the running server, which loads both.
 set -g @tpm_plugins '                \
     caiogondim/maglev                \
     tmux-plugins/tpm                 \
@@ -41,8 +43,12 @@ set -g @tpm_plugins '                \
     tmux-plugins/tmux-cpu            \
 '
 
+# TPM defaults to ~/.config/tmux/plugins when ~/.config/tmux/tmux.conf exists
+set-environment -g TMUX_PLUGIN_MANAGER_PATH "$HOME/.tmux/plugins/"
+
+# GIT_CONFIG_GLOBAL: the global git config rewrites https://github.com/ to ssh
 if "test ! -d ~/.tmux/plugins/tpm" \
-   "run 'git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm && ~/.tmux/plugins/tpm/bin/install_plugins'"
+   "run 'GIT_CONFIG_GLOBAL=/dev/null git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm && ~/.tmux/plugins/tpm/bin/install_plugins'"
 
 # Initialize TMUX plugin manager
 run '~/.tmux/plugins/tpm/tpm'
