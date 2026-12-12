@@ -14,13 +14,15 @@ REPO="$(basename "$PWD")"
 found=""
 for dir in "$KB_PRIVATE_DIR" "$KB_ENTRIES_DIR"; do
   [[ -d "$dir" ]] || continue
-  while IFS= read -r f; do
-    [[ -z "$f" ]] && continue
+  # The live corpus folders; search-kb.sh reads the same ones. Archives are not.
+  for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
+    [[ -f "$f" ]] || continue
+    case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
     grep -q "^status: active" "$f" 2>/dev/null || continue
     grep -qE "^tags:.*checkpoint" "$f" 2>/dev/null || continue
     grep -qi "$REPO" "$f" 2>/dev/null || continue
     found="$found$(basename "$f" .md)"$'\n'
-  done < <(find "$dir" -maxdepth 1 -name "*.md" 2>/dev/null)
+  done
 done
 
 found="$(echo "$found" | grep -v '^$' || true)"

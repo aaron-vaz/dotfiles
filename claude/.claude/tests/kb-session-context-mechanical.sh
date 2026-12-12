@@ -36,6 +36,7 @@ NAV="## KB navigation for 'demo'"
 new_kb() {
   export KB_ROOT="$TMPROOT/$1"
   mkdir -p "$KB_ROOT/entries" "$KB_ROOT/private" "$KB_ROOT/archive/entries" "$KB_ROOT/archive/private"
+  mkdir -p "$KB_ROOT/entries/rules" "$KB_ROOT/private/projects/demo" "$KB_ROOT/private/archive/rules"
   local f
   for f in search-kb.sh kbentry.py kb_context.py audit-kb.sh; do ln -s "$REPO_KB/$f" "$KB_ROOT/$f"; done
 }
@@ -333,6 +334,29 @@ rm "$KB_ROOT/kb_context.py" && ln -s "$REPO_KB/kb_context.py" "$KB_ROOT/kb_conte
 OUT="$(run_in "$REPO")"
 [[ "$OUT" == "$PART_A"$'\n\n'"$(ctx)" && "$OUT" == *$'\n\n'"$NAV"* ]] \
   && ok "T11c: the two calls print what startup prints" || bad "T11c: $OUT"
+
+echo "=== T11: folder layout ==="
+new_kb kb12
+entry entries/rules/crit-filed feedback active "critical: true"
+entry private/projects/demo/filed-note project active "project: demo"
+entry private/archive/rules/crit-retired feedback active "critical: true"
+printf '# Store guide\n' > "$KB_ROOT/private/AGENTS.md"
+OUT="$(run_in "$REPO" 2>&1)"; RC=$?
+[[ "$OUT" == *"- crit-filed: desc of crit-filed"* ]] && ok "T11a: critical rule in entries/rules is injected" || bad "T11a: $OUT"
+[[ "$(nav_slugs "$OUT")" == "filed-note " ]] && ok "T11b: nav lists a private/projects/demo entry" || bad "T11b: $OUT"
+[[ $RC -eq 0 && "$OUT" == "$HEADER_PRE"* && "$OUT" != *AGENTS* && "$OUT" != *"Store guide"* ]] \
+  && ok "T11c: private/AGENTS.md does not break or appear" || bad "T11c: rc=$RC $OUT"
+[[ "$OUT" == *"$MAND"* && "$OUT" != *crit-retired* ]] \
+  && ok "T11d: critical rule in private/archive/rules is not injected" || bad "T11d: $OUT"
+
+echo "=== T12: checkpoint pickup suggestion ==="
+new_kb kb13
+BODY="work in demo" entry private/projects/demo/checkpoint-filed project active "tags: [checkpoint]"
+printf 'status: active\ntags: [checkpoint]\ndemo\n' > "$KB_ROOT/private/AGENTS.md"
+OUT="$(cd "$REPO" && KB_PRIVATE_DIR="$KB_ROOT/private" KB_ENTRIES_DIR="$KB_ROOT/entries" \
+  /bin/bash "$HOOKS_DIR/checkpoint-pickup-suggest.sh" </dev/null)"; RC=$?
+[[ $RC -eq 0 && "$OUT" == "## Active checkpoint(s) found — resume with:"$'\n'"/pickup checkpoint-filed" ]] \
+  && ok "T12a: pickup-suggest finds a checkpoint in projects/<name>/" || bad "T12a: rc=$RC $OUT"
 
 echo ""
 echo "=================================="

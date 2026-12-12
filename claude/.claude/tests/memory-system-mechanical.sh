@@ -7,15 +7,27 @@ bad()  { echo "FAIL: $1"; FAIL=$((FAIL+1)); }
 # The KB has two stores since 2026-08-22: entries/ (public, may be tracked in the
 # public dotfiles repo) and private/ (never tracked). search-kb.sh reads both by
 # default, so every expectation derived from raw files must scan both — counting
-# only entries/ made T1/T7 disagree with the tool rather than with reality.
+# only entries/ made T1/T7 disagree with the tool rather than with reality. Live
+# entries sit in a store's top, rules/ and projects/<name>/.
 KB_STORES=("$HOME/.agents/kb/entries" "$HOME/.agents/kb/private")
+
+# Live entry files across both stores, one path per line.
+kb_files() {
+  local d f
+  for d in "${KB_STORES[@]}"; do
+    for f in "$d"/*.md "$d"/rules/*.md "$d"/projects/*/*.md; do
+      [[ -f "$f" ]] || continue
+      case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
+      echo "$f"
+    done
+  done
+}
 
 # Files across both stores matching a frontmatter grep. Prints one path per line.
 kb_files_matching() {
-  local pattern="$1" d
-  for d in "${KB_STORES[@]}"; do
-    [[ -d "$d" ]] || continue
-    grep -l "$pattern" "$d"/*.md 2>/dev/null || true
+  local pattern="$1" f
+  kb_files | while IFS= read -r f; do
+    grep -l "$pattern" "$f" 2>/dev/null || true
   done
 }
 
@@ -34,10 +46,10 @@ kb_active_files_matching() {
 
 # Resolve an entry slug to a path in whichever store holds it.
 kb_entry_path() {
-  local slug="$1" d
-  for d in "${KB_STORES[@]}"; do
-    [[ -f "$d/$slug.md" ]] && { echo "$d/$slug.md"; return 0; }
-  done
+  local slug="$1" f
+  while IFS= read -r f; do
+    [[ "${f##*/}" == "$slug.md" ]] && { echo "$f"; return 0; }
+  done < <(kb_files)
   return 1
 }
 
@@ -195,11 +207,20 @@ else
 fi
 
 # Nothing naming the employer may sit in the public store.
-LEAK=$(grep -rilE 'REDACTED|REDACTED|REDACTED|REDACTED|@REDACTEDgroup' "$PUB" 2>/dev/null || true)
+LEAK=$(grep -RilE 'REDACTED|REDACTED|REDACTED|REDACTED|@REDACTEDgroup' "$PUB/" 2>/dev/null || true)
 if [[ -z "$LEAK" ]]; then
   ok "T8d: no employer references in the public KB store"
 else
   bad "T8d: employer references in public store: $LEAK"
+fi
+
+# An empty leak result proves nothing if the scan read no file.
+PUB_FILES=$(find -L "$PUB" -name '*.md' | wc -l | tr -d ' ')
+SCANNED=$(grep -Rl '' "$PUB/" 2>/dev/null | grep -c '\.md$' || true)
+if [[ "$PUB_FILES" -gt 0 ]] && [[ "$SCANNED" -gt 0 ]]; then
+  ok "T8f: leak scan read at least one public entry ($SCANNED of $PUB_FILES)"
+else
+  bad "T8f: $PUB_FILES public entries, leak scan read $SCANNED"
 fi
 
 echo ""

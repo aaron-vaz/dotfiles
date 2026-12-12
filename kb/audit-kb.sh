@@ -32,6 +32,9 @@ missing_count=0
 long_desc_count=0
 invalid_critical_count=0
 over_budget_count=0
+dup_count=0
+unfiled_count=0
+misfiled_count=0
 MAX_DESC_CHARS=300
 
 echo "=== Knowledge Base Audit: $TODAY ==="
@@ -49,9 +52,10 @@ done
 
 for dir in "${SCAN_DIRS[@]}"; do
 vis="public"; [[ "$dir" == "$PRIVATE_DIR" ]] && vis="private"
-for f in "$dir"/*.md; do
+# The live corpus folders; search-kb.sh reads the same ones.
+for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
   [[ -f "$f" ]] || continue
-  [[ "$(basename "$f")" == ".gitkeep" ]] && continue
+  case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
 
   frontmatter=$(awk '/^---$/{found++; next} found==1{print}' "$f")
   status=$(echo  "$frontmatter" | grep '^status:'  | sed 's/status: *//' || true)
@@ -59,7 +63,8 @@ for f in "$dir"/*.md; do
   title=$(echo   "$frontmatter" | grep '^name:'    | sed 's/name: *"*//;s/"$//' || true)
   type=$(echo    "$frontmatter" | grep '^type:'    | sed 's/type: *//' || true)
   tags=$(echo    "$frontmatter" | grep '^tags:'    | sed 's/tags: *\[//;s/\]//' || true)
-  fname=$(basename "$f")
+  rel="${f#"$dir"/}"
+  fname="$rel"
   [[ "$vis" == "private" ]] && fname="$fname [private]"
 
   # search-kb.sh --brief shows the description as the only routing text, --type
@@ -135,6 +140,27 @@ for f in "$dir"/*.md; do
       ;;
   esac
 
+  # Filing checks. A top-level entry is only unfiled, never also misfiled.
+  misfiled=""
+  case "$rel" in
+    rules/*)
+      case "$type" in project|knowledge|plan) misfiled="type $type does not belong in rules/" ;; esac ;;
+    projects/*)
+      case "$type" in feedback|user|reference|preference) misfiled="type $type belongs in rules/" ;; esac ;;
+    *)
+      echo "  UNFILED: $fname"
+      echo "         Top level of the store: move it to rules/ or projects/<name>/."
+      echo ""
+      unfiled_count=$((unfiled_count + 1))
+      ;;
+  esac
+  if [[ -n "$misfiled" ]]; then
+    echo "  MISFILED: $fname"
+    echo "         $misfiled."
+    echo ""
+    misfiled_count=$((misfiled_count + 1))
+  fi
+
   # feedback/user/reference entries are durable facts, not session logs — they
   # don't decay on a 90-day clock, so skip staleness aging regardless of expires.
   case "$type" in feedback|user|reference|preference) continue ;; esac
@@ -167,6 +193,36 @@ for f in "$dir"/*.md; do
 done
 done
 
+# A slug is the file name minus .md, and --full and [[links]] resolve by it alone,
+# so it must be unique across both stores, archives included.
+slug_dirs=()
+for dir in "${SCAN_DIRS[@]}"; do
+  slug_dirs+=("$dir" "$dir/rules" "$dir"/projects/* "$dir/archive" "$dir/archive/rules" "$dir"/archive/projects/*)
+done
+# Legacy archive folders, outside the stores.
+[[ "$VISIBILITY" == "private" ]] || slug_dirs+=("$KB_ROOT/archive/entries")
+[[ "$VISIBILITY" == "public" ]] || slug_dirs+=("$KB_ROOT/archive/private")
+
+duplicates=$(
+  for folder in "${slug_dirs[@]}"; do
+    for f in "$folder"/*.md; do
+      [[ -f "$f" ]] || continue
+      slug="${f##*/}"
+      # bash 3.2 needs the opening parenthesis: case inside $( ).
+      case "$slug" in (AGENTS.md|README.md) continue ;; esac
+      printf '%s\t%s\n' "${slug%.md}" "${f#"$KB_ROOT"/}"
+    done
+  done | awk -F '\t' '
+    !($1 in paths) { order[++n] = $1; paths[$1] = $2; next }
+    { paths[$1] = paths[$1] ", " $2; dup[$1] = 1 }
+    END { for (i = 1; i <= n; i++) if (order[i] in dup) print "DUPLICATE SLUG: " order[i] " (" paths[order[i]] ")" }'
+)
+if [[ -n "$duplicates" ]]; then
+  echo "$duplicates" | sed 's/^/  /'
+  echo ""
+  dup_count=$(echo "$duplicates" | wc -l | tr -d ' ')
+fi
+
 # Mandatory rules are never truncated at session start, so oversubscription can
 # only be caught here. Informational: a failure must not fail the audit.
 KB_PY="${KB_HOOK_PYTHON:-python3}"
@@ -191,6 +247,9 @@ echo "  Missing metadata (name/type/description absent or empty, FAILS audit): $
 echo "  Long descriptions (> $MAX_DESC_CHARS chars, warning only): $long_desc_count"
 echo "  Invalid critical: values (not true/false, warning only): $invalid_critical_count"
 echo "  Mandatory context over budget (warning only): $over_budget_count"
+echo "  Duplicate slugs (FAILS audit): $dup_count"
+echo "  Unfiled entries (warning only): $unfiled_count"
+echo "  Misfiled entries (warning only): $misfiled_count"
 if [[ "$DRY_RUN" == true ]] && [[ $stale_count -gt 0 ]]; then
   echo ""
   echo "  Run with --apply to mark stale entries."
@@ -199,5 +258,5 @@ echo ""
 echo "  Promotion note: Review stale entries. If content is fully captured"
 echo "  in a skill or reference, update status: promoted and promoted_to: <path>."
 
-# Only missing metadata fails the audit; every other check is informational.
-[[ $missing_count -eq 0 ]] || exit 1
+# Only missing metadata and duplicate slugs fail the audit; the rest is informational.
+[[ $missing_count -eq 0 && $dup_count -eq 0 ]] || exit 1
