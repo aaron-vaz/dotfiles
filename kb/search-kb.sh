@@ -53,13 +53,13 @@
 #                      any order, case-insensitive, not a regex) against the index
 #                      row, with BODY-only matches ranked last. Live entries only;
 #                      uncapped unless --limit is given; no fallback listing.
-#   --include-archive  also search archive/entries and archive/private. Archived
+#   --include-archive  also search the archived entries (see the layout below). Archived
 #                      rows are tagged "[archived]" after the slug, are exempt from
 #                      the --status filter, and keep the private marker/banner.
 #                      Only meaningful with a QUERY (and not with --exact).
-# The FTS index is $KB_ROOT/index.db, built from every top-level *.md of the four
-# stores and rebuilt with the same staleness rule as index.tsv (built lazily, on the
-# first QUERY after a change; --rebuild-index forces it).
+# The FTS index is $KB_ROOT/index.db, built from every entry of both stores, live and
+# archived, and rebuilt with the same staleness rule as index.tsv (built lazily, on
+# the first QUERY after a change; --rebuild-index forces it).
 #
 # Usage log: --full and --section append `timestamp<TAB>slug<TAB>visibility` per
 # entry printed to $KB_ROOT/usage.log (override: KB_USAGE_LOG). Logging can never
@@ -72,6 +72,15 @@
 #   private/   private — never tracked, never symlinked into a repo. Anything
 #                        naming an employer, a private product, internal hosts,
 #                        or a private repo's internals lives here.
+#
+# Which files of a store S are entries (this allowlist and no others; it matches
+# store_dirs and EXCLUDED_NAMES in kbentry.py):
+#   live      S/*.md  S/rules/*.md  S/projects/*/*.md
+#   archived  S/archive/*.md  S/archive/rules/*.md  S/archive/projects/*/*.md
+# plus, archived, $KB_ROOT/archive/entries/*.md and $KB_ROOT/archive/private/*.md.
+# Never S/sources/, deeper folders, hidden names, AGENTS.md or README.md.
+# Column 8 of index.tsv is the path relative to the store root; an entry's slug is
+# always its file name minus .md, wherever it is filed.
 #
 # Private entries are INCLUDED BY DEFAULT and marked with a `*` in brief/medium
 # output. Excluding them by default would recreate the failure this split was
@@ -89,7 +98,9 @@ INDEX_DB="$KB_ROOT/index.db"
 ARCHIVE_PUBLIC_DIR="$KB_ROOT/archive/entries"
 ARCHIVE_PRIVATE_DIR="$KB_ROOT/archive/private"
 # Bump when the index.db schema or chunking changes: forces a rebuild.
-DB_SCHEMA=1
+DB_SCHEMA=2
+# An index.tsv with any other header line is from another layout and is rebuilt.
+TSV_HEADER=$'date\tstatus\tproject\ttags\tname\ttype\tdescription\tpath\tvisibility'
 USAGE_LOG="${KB_USAGE_LOG:-$KB_ROOT/usage.log}"
 
 # Defaults
@@ -185,32 +196,87 @@ if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true ]]; then
   exec "$semantic_python" "$KB_ROOT/kb_semantic.py" "${backend_args[@]}"
 fi
 
-# Resolve an entry's directory from its visibility column.
-dir_for_visibility() {
-  case "$1" in
-    private) echo "$PRIVATE_DIR" ;;
-    *)       echo "$PUBLIC_DIR" ;;
+# Sets FOLDERS to the folders of one store that the allowlist reads, existing or not.
+#   $1=store dir  $2=live|archive|flat (flat = the top only, for $KB_ROOT/archive/)
+# It sets a global instead of printing: a writer with a child of its own gets SIGCHLD
+# while blocked on a pipe, and bash 3.2 then drops the line ("Interrupted system call").
+set_folders() {
+  local root="$1"
+  [[ "$2" == archive ]] && root="$1/archive"
+  FOLDERS=("$root")
+  [[ "$2" == flat ]] && return 0
+  # A glob skips hidden names. With no project folder it stays literal, which the
+  # callers' -d and -f guards drop.
+  FOLDERS+=("$root/rules" "$root"/projects/*)
+}
+
+# Entry files of one store, one path per line. $1, $2 as set_folders.
+corpus_files() {
+  local folder f
+  set_folders "$1" "$2"
+  for folder in "${FOLDERS[@]}"; do
+    for f in "$folder"/*.md; do
+      [[ -f "$f" ]] || continue
+      case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
+      echo "$f"
+    done
+  done
+}
+
+# Existing folders whose mtime shows that an entry was added, moved or deleted: the
+# ones corpus_files reads, plus their parents (a renamed project folder changes only
+# its parent's mtime). $1, $2 as set_folders.
+corpus_dirs() {
+  local folder
+  set_folders "$1" "$2"
+  case "$2" in
+    live)    FOLDERS+=("$1/projects") ;;
+    archive) FOLDERS+=("$1/archive/projects") ;;
   esac
+  for folder in "${FOLDERS[@]}"; do
+    [[ ! -d "$folder" ]] || echo "$folder"
+  done
+}
+
+# $1 = an index file, then "store dir" "mode" pairs. Sets CORPUS_COUNT to the number
+# of entry files and CORPUS_NEWER to the files and folders newer than the index.
+scan_corpus() {
+  local index="$1" path
+  local paths=()
+  shift
+  CORPUS_COUNT=0
+  CORPUS_NEWER=""
+  while [[ $# -gt 0 ]]; do
+    while IFS= read -r path; do
+      paths+=("$path")
+      CORPUS_COUNT=$((CORPUS_COUNT + 1))
+    done < <(corpus_files "$1" "$2")
+    while IFS= read -r path; do
+      paths+=("$path")
+    done < <(corpus_dirs "$1" "$2")
+    shift 2
+  done
+  [[ ${#paths[@]} -gt 0 ]] || return 0
+  # -L is required: entries/ is a symlink into the dotfiles repo, and plain find
+  # does not follow it. || true: with no index yet, find fails on the missing
+  # -newer reference, and under set -e that killed a first run silently.
+  CORPUS_NEWER=$(find -L "${paths[@]}" -maxdepth 0 -newer "$index" 2>/dev/null || true)
 }
 
 # Build TSV index from YAML frontmatter.
-# Column 8 stays a BASENAME (the full-text fallback greps the index by basename,
-# and display strips .md for the slug); column 9 carries visibility, which is
-# what resolves the basename back to a directory.
+# Column 8 is the path relative to the store root; column 9 carries visibility,
+# which is what resolves the path back to a directory. The slug is the basename
+# minus .md.
 build_index() {
   local tmpfile
   tmpfile=$(mktemp)
-  printf 'date\tstatus\tproject\ttags\tname\ttype\tdescription\tfile\tvisibility\n' > "$tmpfile"
+  printf '%s\n' "$TSV_HEADER" > "$tmpfile"
   local dir visibility
   for dir in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
     [[ -d "$dir" ]] || continue
     visibility="public"
     [[ "$dir" == "$PRIVATE_DIR" ]] && visibility="private"
-    # No nullglob here: a dir with no .md files yields the literal glob, which
-    # the -f guard below drops.
-    for f in "$dir"/*.md; do
-      [[ -f "$f" ]] || continue
-      [[ "$(basename "$f")" == ".gitkeep" ]] && continue
+    while IFS= read -r f; do
       local frontmatter date status project tags name type description
       frontmatter=$(awk '/^---$/{found++; next} found==1{print}' "$f")
       date=$(echo        "$frontmatter" | grep '^date:'        | sed 's/date: *//'        || true)
@@ -222,14 +288,14 @@ build_index() {
       description=$(echo "$frontmatter" | grep '^description:' | sed 's/description: *"*//;s/"$//' || true)
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$date" "$status" "$project" "$tags" "$name" "$type" "$description" \
-        "$(basename "$f")" "$visibility"
-    done
+        "${f#"$dir"/}" "$visibility"
+    done < <(corpus_files "$dir" live)
   done >> "$tmpfile"
   mv "$tmpfile" "$INDEX"
 }
 
-# Emit SQL that fills the index.db tables from the top-level *.md of one store.
-# $1=dir $2=visibility $3=archived (0|1). One entries row per file (the index.tsv
+# Emit SQL that fills the index.db tables from the entries of one store.
+# $1=dir $2=visibility $3=archived (0|1) $4=corpus_files mode. One entries row per file (the index.tsv
 # columns plus archived) and one chunks row per "## " section, split again every
 # ~1800 chars. Every chunk carries the entry's name/slug/description/tags in its own
 # "meta" column so the query can weight them above body text. Frontmatter parsing
@@ -237,11 +303,10 @@ build_index() {
 emit_db_sql() {
   [[ -d "$1" ]] || return 0
   # BSD xargs runs nothing on empty input (GNU would run awk with no files).
-  find -L "$1" -maxdepth 1 -name '*.md' -print0 | xargs -0 awk -v vis="$2" -v arch="$3" -v q="'" '
+  corpus_files "$1" "$4" | tr '\n' '\0' | KB_STORE="$1" xargs -0 awk -v vis="$2" -v arch="$3" -v q="'" '
     function esc(s) { gsub(q, q q, s); return s }
     function insert_chunk(text) {
       if (!meta_done) {
-        slug = base; sub(/\.md$/, "", slug)
         meta = slug " " name " " description " " tags
         meta_done = 1
       }
@@ -256,14 +321,15 @@ emit_db_sql() {
       if (cur == "") return
       flush_chunk()
       if (!nchunks) insert_chunk("")
-      printf "INSERT INTO entries VALUES(\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,%d);\n", \
-        esc(ekey), esc(date), esc(status), esc(project), esc(tags), esc(name), esc(type), esc(description), esc(base), vis, arch
+      printf "INSERT INTO entries VALUES(\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,\047%s\047,%d);\n", \
+        esc(ekey), esc(date), esc(status), esc(project), esc(tags), esc(name), esc(type), esc(description), esc(rel), esc(slug), vis, arch
       cur = ""
     }
     FNR == 1 {
       finish_file()
-      cur = FILENAME; n = split(FILENAME, parts, "/"); base = parts[n]
-      ekey = vis "/" arch "/" base
+      cur = FILENAME; n = split(FILENAME, parts, "/"); slug = parts[n]; sub(/\.md$/, "", slug)
+      rel = substr(FILENAME, length(ENVIRON["KB_STORE"]) + 2)
+      ekey = vis "/" arch "/" rel
       date = status = project = tags = name = type = description = ""
       split("", seen)
       fm = 0; fmdone = 0; fence = 0; meta_done = 0; nchunks = 0; buf = ""; len = 0
@@ -305,71 +371,55 @@ build_db() {
   tmpdb=$(mktemp "$INDEX_DB.XXXXXX")
   {
     echo "PRAGMA user_version=$DB_SCHEMA;"
-    echo "CREATE TABLE entries(ekey TEXT PRIMARY KEY, date, status, project, tags, name, type, description, file, visibility, archived INTEGER);"
+    echo "CREATE TABLE entries(ekey TEXT PRIMARY KEY, date, status, project, tags, name, type, description, file, slug, visibility, archived INTEGER);"
     echo "CREATE VIRTUAL TABLE chunks USING fts5(meta, body, ekey UNINDEXED, tokenize='porter unicode61');"
     # Column weights: meta (name/slug/description/tags) 3x body; ekey is unindexed.
     # Set as the table's rank because bm25() cannot be called inside the GROUP BY
     # subquery the search needs ("unable to use function bm25 in the requested context").
     echo "INSERT INTO chunks(chunks, rank) VALUES('rank', 'bm25(3.0, 1.0, 0.0)');"
     echo "BEGIN;"
-    emit_db_sql "$PUBLIC_DIR" public 0
-    emit_db_sql "$PRIVATE_DIR" private 0
-    emit_db_sql "$ARCHIVE_PUBLIC_DIR" public 1
-    emit_db_sql "$ARCHIVE_PRIVATE_DIR" private 1
+    emit_db_sql "$PUBLIC_DIR" public 0 live
+    emit_db_sql "$PRIVATE_DIR" private 0 live
+    emit_db_sql "$PUBLIC_DIR" public 1 archive
+    emit_db_sql "$PRIVATE_DIR" private 1 archive
+    emit_db_sql "$ARCHIVE_PUBLIC_DIR" public 1 flat
+    emit_db_sql "$ARCHIVE_PRIVATE_DIR" private 1 flat
     echo "COMMIT;"
   } | sqlite3 -batch -init /dev/null "$tmpdb" || { rm -f "$tmpdb"; echo "index.db build failed" >&2; exit 1; }
   mv "$tmpdb" "$INDEX_DB"
 }
 
-# Rebuild index.db when requested, missing, any store file is newer, the file count
-# differs from the entries rows (deletes), or the schema version changed. Same rule
-# as index.tsv, but over the archive stores too.
+# Rebuild index.db when requested, missing, any entry or corpus folder is newer, the
+# entry count differs from the entries rows, or the schema version changed. Same rule
+# as index.tsv, but over the archived entries too.
 ensure_db() {
-  local dir newer="" count=0 stored
+  local stored
   if [[ "$REBUILD" != true && -f "$INDEX_DB" ]]; then
-    for dir in "$PUBLIC_DIR" "$PRIVATE_DIR" "$ARCHIVE_PUBLIC_DIR" "$ARCHIVE_PRIVATE_DIR"; do
-      [[ -d "$dir" ]] || continue
-      newer+="$(find -L "$dir" -maxdepth 1 -name '*.md' -newer "$INDEX_DB" 2>/dev/null || true)"
-      count=$(( count + $(find -L "$dir" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l) ))
-    done
+    scan_corpus "$INDEX_DB" \
+      "$PUBLIC_DIR" live "$PRIVATE_DIR" live \
+      "$PUBLIC_DIR" archive "$PRIVATE_DIR" archive \
+      "$ARCHIVE_PUBLIC_DIR" flat "$ARCHIVE_PRIVATE_DIR" flat
     stored=$(sqlite3 -batch -init /dev/null "$INDEX_DB" "PRAGMA user_version; SELECT count(*) FROM entries;" 2>/dev/null | tr '\n' ' ' || true)
-    [[ -z "$newer" && "$stored" == "$DB_SCHEMA $count " ]] && return 0
+    [[ -z "$CORPUS_NEWER" && "$stored" == "$DB_SCHEMA $CORPUS_COUNT " ]] && return 0
   fi
   build_db
 }
 
-# Rebuild if requested, missing, stale in EITHER store, or schema changed.
-# The column-count floor must track the schema: it was 8 before visibility was
-# added, and a stale 8-column index against a 9-column schema would pass an
-# `-lt 8` test and silently misalign every field.
-# `find -L` is required, not cosmetic: entries/ is a symlink into the dotfiles
-# repo, and plain `find` does not follow a symlinked start point — it returned
-# zero matches, so no public entry could ever trigger a rebuild.
-newer_entries=""
-file_count=0
-for dir in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
-  [[ -d "$dir" ]] || continue
-  # `|| true`: with no index yet, find exits non-zero on the missing -newer
-  # reference, and under `set -e` that killed a first run on a fresh KB silently.
-  # -maxdepth 1: build_index only globs the top level, but private/ also holds a
-  # sources/ tree with nested .md files. Counting those made file_count never equal
-  # the index row count, so EVERY run rebuilt the whole index (~3 s).
-  newer_entries+="$(find -L "$dir" -maxdepth 1 -name '*.md' -newer "$INDEX" 2>/dev/null || true)"
-  file_count=$(( file_count + $(find -L "$dir" -maxdepth 1 -name '*.md' 2>/dev/null | wc -l) ))
-done
+# Rebuild if requested, missing, stale in EITHER store, or from another layout.
+# A move or a folder rename keeps file mtimes and the entry count; only the folder
+# mtimes show it, and scan_corpus checks them.
+scan_corpus "$INDEX" "$PUBLIC_DIR" live "$PRIVATE_DIR" live
 
-# `-newer` only ever detects additions and edits. A deleted or moved entry
-# leaves its row behind forever — which is exactly what happened when an entry
-# was deduped and six were promoted from private to public: search kept
-# returning a file that no longer existed. Compare counts as well as mtimes.
+# -newer can miss a delete (a folder that is gone has no mtime), and a stale row
+# then points at a file that no longer exists. Compare counts as well as mtimes.
 index_rows=0
 [[ -f "$INDEX" ]] && index_rows=$(( $(wc -l < "$INDEX") - 1 ))
 
 if [[ "$REBUILD" == true ]] || \
    [[ ! -f "$INDEX" ]] || \
-   [[ -n "$newer_entries" ]] || \
-   [[ "$index_rows" -ne "$file_count" ]] || \
-   [[ "$(head -1 "$INDEX" 2>/dev/null | awk -F'\t' '{print NF}')" -lt 9 ]]; then
+   [[ -n "$CORPUS_NEWER" ]] || \
+   [[ "$index_rows" -ne "$CORPUS_COUNT" ]] || \
+   [[ "$(head -1 "$INDEX" 2>/dev/null)" != "$TSV_HEADER" ]]; then
   build_index
 fi
 [[ "$REBUILD" == true ]] && command -v sqlite3 >/dev/null && ensure_db
@@ -400,6 +450,9 @@ filter_rows() {
     (p == "" || tolower($3) ~ tolower(p) || tolower($5) ~ tolower(p) || tolower($7) ~ tolower(p))'
 }
 
+# The slug of an index path (column 8), for every awk program that needs one.
+SLUG_FN='function slug_of(p) { sub(/.*\//, "", p); sub(/\.md$/, "", p); return p }'
+
 # Usage log — one `timestamp<TAB>slug<TAB>visibility` line per entry opened.
 # Must never fail or alter a search, so every error is swallowed; the braces put
 # the stderr redirect in force before the log redirect is attempted.
@@ -424,9 +477,9 @@ if [[ "$USAGE" == true ]]; then
   # `opened` goes in via the environment, not `-v`: BSD awk processes escape
   # sequences in -v values, so a backslash in a slug would be mangled.
   unopened=$(tail -n +2 "$INDEX" | filter_rows "active" | sort -t$'\t' -k1,1 -r | \
-    KB_OPENED="$opened" awk -F'\t' '
+    KB_OPENED="$opened" awk -F'\t' "$SLUG_FN"'
       BEGIN { n = split(ENVIRON["KB_OPENED"], o, "\037"); for (i = 1; i <= n; i++) seen[o[i]] = 1 }
-      { slug = $8; sub(/\.md$/, "", slug) }
+      { slug = slug_of($8) }
       !((slug "\t" $9) in seen) { printf "  %s  %s  (%s)\n", $1, slug, $9 }')
   if [[ -z "$unopened" ]]; then
     echo "  (none)"
@@ -443,8 +496,8 @@ TERMS=()
 [[ -n "$QUERY" ]] && read -r -a TERMS <<< "$QUERY"
 [[ ${#TERMS[@]} -eq 0 ]] && QUERY=""
 
-# Keys ("visibility/basename", one per line) of entry files whose text contains
-# EVERY term. Narrows the file list one term at a time with grep -F (literal).
+# Keys ("visibility/path", one per line) of entry files whose text contains EVERY
+# term. Narrows the file list one term at a time with grep -F (literal).
 body_hit_keys() {
   local dir vis files term
   for dir in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
@@ -452,14 +505,13 @@ body_hit_keys() {
     vis="public"
     [[ "$dir" == "$PRIVATE_DIR" ]] && vis="private"
     if [[ -n "$VISIBILITY" && "$VISIBILITY" != "$vis" ]]; then continue; fi
-    # An empty dir leaves the literal glob, which grep simply fails to open.
-    files=$(printf '%s\n' "$dir"/*.md)
+    files=$(corpus_files "$dir" live)
     for term in "${TERMS[@]}"; do
       if [[ -z "$files" ]]; then break; fi
       files=$(printf '%s\n' "$files" | tr '\n' '\0' | xargs -0 grep -Fli -- "$term" 2>/dev/null || true)
     done
     if [[ -n "$files" ]]; then
-      printf '%s\n' "$files" | awk -v v="$vis" '{ n = split($0, p, "/"); print v "/" p[n] }'
+      printf '%s\n' "$files" | KB_STORE="$dir" awk -v v="$vis" '{ print v "/" substr($0, length(ENVIRON["KB_STORE"]) + 2) }'
     fi
   done
 }
@@ -496,7 +548,7 @@ fts_rows() {
 # accept "Foo" for foo.md. index.tsv holds live entries only, so archived rows come
 # from index.db.
 slug_rows() {
-  tail -n +2 "$INDEX" | KB_SLUG="$1" awk -F'\t' '$8 == ENVIRON["KB_SLUG"] ".md"'
+  tail -n +2 "$INDEX" | KB_SLUG="$1" awk -F'\t' "$SLUG_FN"'slug_of($8) == ENVIRON["KB_SLUG"]'
   [[ "$INCLUDE_ARCHIVE" == true ]] || return 0
   # The slug is spliced into SQL, so anything outside filename characters is out.
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
@@ -504,7 +556,7 @@ slug_rows() {
   ensure_db
   sqlite3 -batch -init /dev/null -noheader -list -separator $'\t' "$INDEX_DB" "
     SELECT date, status, project, tags, name, type, description, file, visibility, archived
-    FROM entries WHERE archived = 1 AND file = '$1.md';"
+    FROM entries WHERE archived = 1 AND slug = '$1';"
 }
 
 # A one-word QUERY may be a slug; TERMS has already trimmed it.
@@ -549,7 +601,7 @@ elif [[ -n "$QUERY" ]]; then
   # awk processes escape sequences in -v values, so a term like `\d` became `d`
   # (matching every row via ".md") and `C:\temp` became `C:<TAB>emp`, while the
   # body pass (grep -F) used the raw term and the two disagreed.
-  results=$(echo "$results" | KB_TERMS="$terms_joined" KB_KEYS="$body_keys" awk -F'\t' '
+  results=$(echo "$results" | KB_TERMS="$terms_joined" KB_KEYS="$body_keys" awk -F'\t' "$SLUG_FN"'
     BEGIN {
       n = split(tolower(ENVIRON["KB_TERMS"]), raw, "\037")
       for (i = 1; i <= n; i++) if (raw[i] != "") T[++nt] = raw[i]
@@ -557,8 +609,12 @@ elif [[ -n "$QUERY" ]]; then
       for (i = 1; i <= n; i++) if (k[i] != "") body[k[i]] = 1
     }
     {
-      row = tolower($0)
-      slug = tolower($8); sub(/\.md$/, "", slug)
+      # Folder names must never match, so the path is cut to its basename.
+      file = $8; sub(/.*\//, "", file)
+      row = ""
+      for (i = 1; i <= NF; i++) row = row (i > 1 ? "\t" : "") (i == 8 ? file : $i)
+      row = tolower(row)
+      slug = tolower(slug_of($8))
       name = tolower($5); desc = tolower($7)
       score = 0; hit = 1
       for (i = 1; i <= nt; i++) {
@@ -585,17 +641,18 @@ fi
 
 # The brief line for the row in $0: date | slug | [tags] | description, with a
 # leading "*" for private entries. Shared so --medium can never drift from it.
-BRIEF_FN='function brief_line(  slug, mark) {
-  slug=$8; sub(/\.md$/, "", slug)
+BRIEF_FN="$SLUG_FN"'
+function brief_line(  slug, mark) {
+  slug=slug_of($8)
   if ($10 == 1) slug = slug " [archived]"
   mark=($9 == "private") ? "*" : " "
   return sprintf("%s%s | %s | [%s] | %s", mark, $1, slug, $4, $7)
 }'
 
-# The file path of the row in $0. Archived rows (10th column = 1) live under
-# archive/; they only come from the FTS query.
+# The file path of the row in $0. Column 8 is relative to the store, except on a row
+# from $KB_ROOT/archive/ (archived, bare file name; only the FTS query returns those).
 PATH_FN='function entry_path(  d) {
-  if ($10 == 1) d = ($9 == "private") ? apriv : apub
+  if ($10 == 1 && $8 !~ /\//) d = ($9 == "private") ? apriv : apub
   else d = ($9 == "private") ? priv : pub
   return d "/" $8
 }'

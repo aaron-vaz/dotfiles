@@ -27,7 +27,9 @@ export KB_USAGE_LOG="$WORK/usage.log"
 SEARCH="$KB/search-kb.sh"
 
 # write_entry DIR SLUG TYPE STATUS TAGS DESCRIPTION BODY
+# DIR may contain subfolders.
 write_entry() {
+  mkdir -p "$KB/$1"
   printf -- '---\nname: %s\ndescription: %s\ntype: %s\ndate: 2026-01-02\nproject: demo\ntags: [%s]\nstatus: %s\n---\n\n%s\n' \
     "$2" "$6" "$3" "$5" "$4" "$7" > "$KB/$1/$2.md"
 }
@@ -292,6 +294,74 @@ out=$("$SEARCH" "axolotl" --type plan --brief)
 assert_equals "plan: found with --type plan" "kappa-plan" "$(echo "$out" | first_slug)"
 out=$("$SEARCH" "kappa-plan" --full)
 assert_contains "plan: exact slug reads it" "$out" "axolotl migration"
+
+# Folder layout: rules/, projects/<name>/ and archive/ inside each store. Fixtures
+# are added here so the counts above stay valid. Their text avoids the words that
+# name the folders.
+write_entry entries/rules delta-rule feedback active "layout" "A filed public rule." "## Context
+The pangolin convention."
+write_entry private/projects/demo eta-project-log project active "layout" "Demo log." "## Context
+The quokka rollout."
+write_entry private/archive/projects/demo theta-archived-log project done "layout" "Old demo log." "## Notes
+The narwhal retrospective."
+# None of these are entries.
+write_entry private/sources iota-source project active "layout" "A source file." "The quokka transcript."
+write_entry private/projects/demo/companion BRIEF project active "layout" "A companion file." "The quokka brief."
+printf '# Store notes\n\nThe quokka conventions.\n' > "$KB/private/AGENTS.md"
+
+banner="PRIVATE KB ENTRY"
+slugs() { awk -F' [|] ' '{ print $2 }'; }
+
+out=$("$SEARCH" --all --brief)
+assert_contains "layout: rules entry listed with bare slug" "$out" "| delta-rule |"
+assert_equals "layout: rules entry listed with bare slug (no paths)" "" "$(echo "$out" | slugs | grep / || true)"
+
+out=$("$SEARCH" "eta-project-log" --full 2>&1)
+assert_contains "layout: projects entry reads with --full (banner)" "$out" "$banner"
+assert_contains "layout: projects entry reads with --full" "$out" "quokka"
+
+out=$("$SEARCH" "quokka" --all --brief 2>&1)
+assert_equals "layout: sources and companion folders are not corpus" "eta-project-log" "$(echo "$out" | slugs)"
+out=$("$SEARCH" --all --brief)
+assert_not_contains "layout: sources and companion folders are not corpus (sources)" "$out" "iota-source"
+assert_not_contains "layout: sources and companion folders are not corpus (companion)" "$out" "BRIEF"
+assert_not_contains "layout: sources and companion folders are not corpus (AGENTS)" "$out" "AGENTS"
+
+# The searches before each move build both indexes, so only the folder mtimes can
+# tell that anything changed: mv keeps file mtimes and the entry count.
+"$SEARCH" "quokka" --brief >/dev/null
+mv "$KB/private/projects/demo" "$KB/private/projects/demo2"
+out=$("$SEARCH" "eta-project-log" --full 2>&1)
+assert_contains "layout: folder rename without rebuild" "$out" "quokka"
+out=$("$SEARCH" "quokka" --brief 2>&1)
+assert_equals "layout: folder rename without rebuild (ranked)" "eta-project-log" "$(echo "$out" | slugs)"
+mv "$KB/private/projects/demo2" "$KB/private/projects/demo"
+
+mkdir -p "$KB/private/rules"
+"$SEARCH" "quokka" --brief >/dev/null
+mv "$KB/private/projects/demo/eta-project-log.md" "$KB/private/rules/"
+out=$("$SEARCH" "eta-project-log" --full 2>&1)
+assert_contains "layout: move without rebuild" "$out" "quokka"
+out=$("$SEARCH" "quokka" --brief 2>&1)
+assert_equals "layout: move without rebuild (ranked)" "eta-project-log" "$(echo "$out" | slugs)"
+mv "$KB/private/rules/eta-project-log.md" "$KB/private/projects/demo/"
+
+# An index from before the path column: same columns and rows, basenames only.
+"$SEARCH" --brief >/dev/null
+awk -F'\t' 'BEGIN { OFS = "\t" } NR == 1 { $8 = "file" } NR > 1 { sub(/.*\//, "", $8) } { print }' \
+  "$KB/index.tsv" > "$WORK/old.tsv"
+mv "$WORK/old.tsv" "$KB/index.tsv"
+touch "$KB/index.tsv"
+"$SEARCH" --all --brief >/dev/null
+assert_equals "layout: old tsv header rebuilds" "$(printf 'path\tvisibility')" "$(head -1 "$KB/index.tsv" | cut -f8,9)"
+out=$("$SEARCH" "eta-project-log" --full 2>&1)
+assert_contains "layout: old tsv header rebuilds (read)" "$out" "quokka"
+
+"$SEARCH" "narwhal" --include-archive --brief >/dev/null
+sqlite3 -batch -init /dev/null "$KB/index.db" "PRAGMA user_version=1;"
+"$SEARCH" "narwhal" --include-archive --brief >/dev/null
+assert_equals "layout: old db schema rebuilds" "2" \
+  "$(sqlite3 -batch -init /dev/null "$KB/index.db" "PRAGMA user_version;")"
 
 # Semantic delegation. The stub stands in for the venv python and echoes its argv;
 # kb_semantic.py only has to exist.
