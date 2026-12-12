@@ -20,6 +20,8 @@ check_install () {
 check_install
 
 if [ -n "$BINARY" ]; then
+  # The editor creates User/ on first run; a fresh install has no such directory yet.
+  mkdir -p "$VSCODE_HOME/User"
   ln -sf "$DOTFILES/vscode/settings.json" "$VSCODE_HOME/User/settings.json"
   ln -sf "$DOTFILES/vscode/keybindings.json" "$VSCODE_HOME/User/keybindings.json"
 
