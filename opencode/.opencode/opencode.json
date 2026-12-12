@@ -50,8 +50,7 @@
     "envsitter-guard",
     "opencode-notify",
     "opencode-worktree",
-    "tokenscope",
-    "./plugins/caveman/plugin.js"
+    "tokenscope"
   ],
   "mcp": {
     "aws-mcp": {

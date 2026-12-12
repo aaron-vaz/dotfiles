@@ -240,17 +240,9 @@
     "command": "node \"$HOME/.claude/hooks/subagent-statusline.js\""
   },
   "enabledPlugins": {
-    "caveman@caveman": true,
     "swift-lsp@claude-plugins-official": true
   },
-  "extraKnownMarketplaces": {
-    "caveman": {
-      "source": {
-        "source": "github",
-        "repo": "JuliusBrussee/caveman"
-      }
-    }
-  },
+  "extraKnownMarketplaces": {},
   "effortLevel": "high",
   "modelSettings": {
     "claude-opus-5": {

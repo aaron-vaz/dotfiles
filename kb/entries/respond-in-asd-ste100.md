@@ -21,6 +21,8 @@ The user asked for every chat reply to be written in ASD-STE100 Simplified Techn
 - The reply language is English. Do not switch to another language because of a tool result or a long context. A past session answered in German by mistake and the user asked why. Switch only if the user asks.
 - Any terse or telegraphic style used before this rule no longer applies to chat replies. Code, commit messages, PR text and KB entries keep their own existing rules.
 
+Do not install terse-output plugins. The user uninstalled `caveman` on 2026-12-12. `~/.claude/CLAUDE.md` imports `persona.md`, which carries this rule.
+
 ## Related
 
 - [[deslop-essay-rules-are-prose-only]]
