@@ -6,10 +6,10 @@ then
   # pyenv update comes from the pyenv-update plugin, which pyenv.run installs
   if [ -d "$(pyenv root)/plugins/pyenv-update" ]
   then
-    pyenv update
+    GIT_CONFIG_GLOBAL=/dev/null pyenv update
   elif [ -d "$(pyenv root)/plugins/pyenv-virtualenv/.git" ]
   then
-    git -C "$(pyenv root)/plugins/pyenv-virtualenv" pull
+    GIT_CONFIG_GLOBAL=/dev/null git -C "$(pyenv root)/plugins/pyenv-virtualenv" pull
   fi
   echo
 fi

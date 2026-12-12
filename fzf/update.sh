@@ -4,7 +4,7 @@
 if [ -d "$HOME/.fzf/.git" ]
 then
   echo "\033[00;32m──›\033[0m updating fzf"
-  if ! git -C "$HOME/.fzf" pull | grep -q "Already up.to.date"
+  if ! GIT_CONFIG_GLOBAL=/dev/null git -C "$HOME/.fzf" pull | grep -q "Already up.to.date"
   then
     "$HOME/.fzf/install" --all --no-update-rc
   fi
