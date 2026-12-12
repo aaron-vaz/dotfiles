@@ -270,6 +270,96 @@ class CorpusTest(TempDirTest):
         # Then
         self.assertEqual([("x", "private", False)], [(item.slug, vis, arch) for item, vis, arch in found])
 
+    def summary(self, **kwargs):
+        return [
+            (os.path.basename(item.path), type(item).__name__, visibility, archived)
+            for item, visibility, archived in kbentry.iter_corpus(os.path.join(self.root, "kb"), **kwargs)
+        ]
+
+    def test_nested_folders_are_corpus(self):
+        # Given
+        self.write("kb/entries/rules/r.md", FRONTMATTER)
+        self.write("kb/private/projects/demo/p.md", FRONTMATTER)
+        self.write("kb/private/top.md", FRONTMATTER)
+
+        # When
+        found = self.summary()
+
+        # Then
+        self.assertEqual(
+            [
+                ("r.md", "Entry", "public", False),
+                ("top.md", "Entry", "private", False),
+                ("p.md", "Entry", "private", False),
+            ],
+            found,
+        )
+
+    def test_non_entry_markdown_is_not_corpus(self):
+        # Given
+        self.write("kb/private/AGENTS.md", "# no frontmatter\n")
+        self.write("kb/private/README.md", "# no frontmatter\n")
+        self.write("kb/private/projects/demo/AGENTS.md", FRONTMATTER)
+        self.write("kb/private/sources/s.md", FRONTMATTER)
+        self.write("kb/private/projects/demo/companion/BRIEF.md", FRONTMATTER)
+        self.write("kb/private/projects/.hidden/h.md", FRONTMATTER)
+        self.write("kb/private/projects/loose.md", FRONTMATTER)
+        self.write("kb/private/rules/deeper/d.md", FRONTMATTER)
+        self.write("kb/private/2026-10-18-audit/x.md", FRONTMATTER)
+
+        # When
+        found = self.summary(include_archive=True)
+
+        # Then
+        self.assertEqual([], found)
+
+    def test_store_archive_folder_is_archived(self):
+        # Given
+        self.write("kb/private/archive/projects/demo/a.md", FRONTMATTER)
+        self.write("kb/entries/archive/rules/b.md", FRONTMATTER)
+        self.write("kb/archive/private/legacy.md", FRONTMATTER)
+
+        # When
+        live = self.summary()
+        everything = self.summary(include_archive=True)
+
+        # Then
+        self.assertEqual([], live)
+        self.assertEqual(
+            [
+                ("b.md", "Entry", "public", True),
+                ("a.md", "Entry", "private", True),
+                ("legacy.md", "Entry", "private", True),
+            ],
+            everything,
+        )
+
+    def test_find_live_entry(self):
+        # Given
+        kb_root = os.path.join(self.root, "kb")
+        rule = self.write("kb/entries/rules/r.md", FRONTMATTER)
+        project = self.write("kb/private/projects/demo/p.md", FRONTMATTER)
+        self.write("kb/private/archive/rules/shelved.md", FRONTMATTER)
+        self.write("kb/archive/private/legacy.md", FRONTMATTER)
+        self.write("kb/private/AGENTS.md", FRONTMATTER)
+        elsewhere = self.write("elsewhere/rules/e.md", FRONTMATTER)
+        cases = {"r": rule, "p": project, "shelved": None, "legacy": None, "AGENTS": None, "absent": None}
+
+        for slug, expected in cases.items():
+            with self.subTest(slug):
+                # When
+                found = kbentry.find_live_entry(kb_root, slug)
+
+                # Then
+                self.assertEqual(expected, found)
+
+        # When
+        overridden = kbentry.find_live_entry(kb_root, "e", private_dir=os.path.join(self.root, "elsewhere"))
+
+        # Then
+        self.assertEqual(elsewhere, overridden)
+        self.assertIsNone(kbentry.find_live_entry(kb_root, "p", private_dir=os.path.join(self.root, "elsewhere")))
+
 
 class SortTest(TempDirTest):
     def test_newest_first(self):

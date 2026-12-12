@@ -480,22 +480,19 @@ def load_routes(kb_root):
 def _entry_line(slug, kb_root, kbentry):
     if not isinstance(slug, str) or not _SLUG.fullmatch(slug):
         return None
-    private = os.environ.get("KB_PRIVATE_DIR") or os.path.join(kb_root, "private")
-    for directory in (os.path.join(kb_root, "entries"), private):
-        path = os.path.join(directory, slug + ".md")
-        if not os.path.isfile(path):
-            continue
-        try:
-            entry = kbentry.parse_entry(path)
-        except kbentry.EntryError:
-            return None
-        if entry.status != "active":
-            return None
-        description = " ".join(entry.description.split())
-        if len(description) > MAX_DESCRIPTION:
-            description = description[:MAX_DESCRIPTION - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
-        return "- {}: {} (full: ~/.agents/kb/search-kb.sh {} --full)".format(slug, description, slug)
-    return None
+    path = kbentry.find_live_entry(kb_root, slug, os.environ.get("KB_PRIVATE_DIR") or None)
+    if path is None:
+        return None
+    try:
+        entry = kbentry.parse_entry(path)
+    except kbentry.EntryError:
+        return None
+    if entry.status != "active":
+        return None
+    description = " ".join(entry.description.split())
+    if len(description) > MAX_DESCRIPTION:
+        description = description[:MAX_DESCRIPTION - 1].rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+    return "- {}: {} (full: ~/.agents/kb/search-kb.sh {} --full)".format(slug, description, slug)
 
 
 def _claim_path(identity, action):

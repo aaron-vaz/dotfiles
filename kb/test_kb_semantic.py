@@ -458,6 +458,39 @@ class IndexTest(KbTestCase):
         self.assertIn("embedded 1 documents, 1 passages", edited.stderr)
         self.assertIn("narwhal", edited.stdout)
 
+    def test_new_layout_entries_are_indexed(self):
+        # Given
+        for folder in ("private/projects/demo", "entries/archive/rules", "private/sources"):
+            os.makedirs(os.path.join(self.root, folder))
+        self.entry("nested", store="private/projects/demo")
+        self.entry("shelved", store="entries/archive/rules")
+        self.entry("x", store="private/sources")
+        self.entry("AGENTS", store="private")
+
+        # When
+        default = self.slugs("filler")
+        archived = self.search("filler", "--include-archive")
+
+        # Then
+        self.assertEqual(["nested"], default)
+        self.assertEqual({"nested": False, "shelved": True},
+                         {item["slug"]: item["archived"] for item in archived})
+
+    def test_move_between_folders_updates_path_without_reembedding(self):
+        # Given
+        old = self.entry("a", store="private")
+        self.run_command("search", "--mode", "hybrid", "--", "filler")
+        os.makedirs(os.path.join(self.private, "projects", "demo"))
+        new = os.path.join(self.private, "projects", "demo", "a.md")
+        os.rename(old, new)
+
+        # When
+        moved = self.run_command("search", "--mode", "hybrid", "--json", "--", "filler")
+
+        # Then
+        self.assertIn("embedded 0 documents", moved.stderr)
+        self.assertEqual([new], [item["path"] for item in json.loads(moved.stdout)["results"]])
+
     def test_deleted_document_leaves_no_passages_or_vectors(self):
         # Given
         self.entry("keep")

@@ -15,8 +15,11 @@ API:
     Section    heading, level (1-3, 0 for the preamble), line (1-based in the
                file), text (the lines below the heading, excluding it). A blank
                preamble is not emitted.
+    EXCLUDED_NAMES  file names that are never entries.
+    store_dirs(store_root, archived) -> the existing corpus folders of a store.
     iter_corpus(kb_root, private_dir=None, include_archive=False)
                yields (Entry | EntryError, "public" | "private", archived).
+    find_live_entry(kb_root, slug, private_dir=None) -> path or None.
     entry_sort_key(entry), sort_newest_first(entries)
     resolve_project(cwd) -> str
     find_kb_root() -> str
@@ -36,6 +39,7 @@ _CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _SLUG_DATE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})-")
 _GIT_TIMEOUT_SECONDS = 2
+EXCLUDED_NAMES = ("AGENTS.md", "README.md")
 
 
 class EntryError(ValueError):
@@ -247,16 +251,46 @@ def parse_entry(path) -> Entry:
     return Entry(path, slug, meta, body, body_start_line, _split_sections(body_lines, body_start_line))
 
 
-def iter_corpus(kb_root, private_dir=None, include_archive: bool = False) -> Iterator[Tuple[Union[Entry, EntryError], str, bool]]:
-    """Top-level *.md of each store, by name. Parse errors are yielded, not raised."""
+def store_dirs(store_root, archived: bool) -> List[str]:
+    """Existing corpus folders of one store: its top, rules/ and each projects/<name>/."""
+    root = os.fspath(store_root)
+    if archived:
+        root = os.path.join(root, "archive")
+    projects = os.path.join(root, "projects")
+    try:
+        names = sorted(os.listdir(projects))
+    except OSError:
+        names = []
+    candidates = [root, os.path.join(root, "rules")]
+    candidates += [os.path.join(projects, name) for name in names if not name.startswith(".")]
+    return [directory for directory in candidates if os.path.isdir(directory)]
+
+
+def _store_roots(kb_root, private_dir) -> List[Tuple[str, str]]:
     root = os.fspath(kb_root)
     private = os.path.join(root, "private") if private_dir is None else os.fspath(private_dir)
-    stores = [(os.path.join(root, "entries"), "public", False), (private, "private", False)]
-    if include_archive:
-        stores.append((os.path.join(root, "archive", "entries"), "public", True))
-        stores.append((os.path.join(root, "archive", "private"), "private", True))
+    return [(os.path.join(root, "entries"), "public"), (private, "private")]
 
-    for directory, visibility, archived in stores:
+
+def iter_corpus(kb_root, private_dir=None, include_archive: bool = False) -> Iterator[Tuple[Union[Entry, EntryError], str, bool]]:
+    """*.md of each store_dirs folder, by folder then name. Parse errors are yielded, not raised.
+
+    Archived entries follow the live ones: each store's archive/, then kb_root/archive/.
+    """
+    stores = _store_roots(kb_root, private_dir)
+    states = (False, True) if include_archive else (False,)
+    folders = [
+        (directory, visibility, archived)
+        for archived in states
+        for store_root, visibility in stores
+        for directory in store_dirs(store_root, archived)
+    ]
+    if include_archive:
+        legacy = os.path.join(os.fspath(kb_root), "archive")
+        folders.append((os.path.join(legacy, "entries"), "public", True))
+        folders.append((os.path.join(legacy, "private"), "private", True))
+
+    for directory, visibility, archived in folders:
         try:
             names = sorted(os.listdir(directory))
         except OSError:
@@ -264,13 +298,26 @@ def iter_corpus(kb_root, private_dir=None, include_archive: bool = False) -> Ite
         for name in names:
             path = os.path.join(directory, name)
             # Hidden files are skipped, as the shell indexer's glob skips them.
-            if name.startswith(".") or not name.endswith(".md") or not os.path.isfile(path):
+            if name.startswith(".") or not name.endswith(".md") or name in EXCLUDED_NAMES or not os.path.isfile(path):
                 continue
             try:
                 item = parse_entry(path)  # type: Union[Entry, EntryError]
             except EntryError as error:
                 item = error
             yield item, visibility, archived
+
+
+def find_live_entry(kb_root, slug, private_dir=None) -> Optional[str]:
+    """Path of the first live entry with this slug, public before private. Never an archived one."""
+    name = slug + ".md"
+    if name.startswith(".") or name in EXCLUDED_NAMES or os.path.basename(name) != name:
+        return None
+    for store_root, _ in _store_roots(kb_root, private_dir):
+        for directory in store_dirs(store_root, False):
+            path = os.path.join(directory, name)
+            if os.path.isfile(path):
+                return path
+    return None
 
 
 def _valid_date(text: str) -> Optional[datetime.date]:

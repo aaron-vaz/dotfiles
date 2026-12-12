@@ -328,6 +328,14 @@ default_routes
 mkdir -p "$TMPROOT/private-alt"; mv "$KB_ROOT/private/fx-gradle.md" "$TMPROOT/private-alt/"
 KB_PRIVATE_DIR="$TMPROOT/private-alt" run "./gradlew test"
 check "T8f: KB_PRIVATE_DIR" "$(actions)" gradle
+mkdir -p "$KB_ROOT/private/projects/demo" "$KB_ROOT/private/archive/rules"
+entry private/projects/demo fx-nested active "Nested rule."
+routes "$CODE/action-routes.json" '{"gradle":["fx-nested"]}'
+run "./gradlew test"
+check "T8g: route slug in private/projects/demo resolves" "$(ctx | sed -n 's/^- \([^:]*\):.*/\1/p')" fx-nested
+entry private/archive/rules fx-shelved active "Shelved rule."
+routes "$CODE/action-routes.json" '{"gradle":["fx-shelved"]}'
+run "./gradlew test"; silent "T8h: archived route slug is silent"
 
 echo "=== T9: limits ==="
 X360=$(printf '%360s' '' | tr ' ' x)
@@ -356,7 +364,11 @@ jq -e '.version == 1 and (.routes | keys == ["gradle","pr-create","pr-merge","re
   "$KB_SRC/action-routes.json" >/dev/null && ok "T10a: shape" || bad "T10a: unexpected shape"
 MISSING=""
 for slug in $(jq -r '.routes[][]' "$KB_SRC/action-routes.json"); do
-  [[ -f "$KB_SRC/entries/$slug.md" ]] || MISSING="$MISSING $slug"
+  FOUND=""
+  for path in "$KB_SRC/entries/$slug.md" "$KB_SRC/entries/rules/$slug.md" "$KB_SRC"/entries/projects/*/"$slug.md"; do
+    [[ -f "$path" ]] && FOUND=1
+  done
+  [[ -n "$FOUND" ]] || MISSING="$MISSING $slug"
 done
 check "T10b: every tracked slug is a public entry" "$MISSING" ""
 
