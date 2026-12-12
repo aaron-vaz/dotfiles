@@ -263,13 +263,23 @@ scan_corpus() {
   CORPUS_NEWER=$(find -L "${paths[@]}" -maxdepth 0 -newer "$index" 2>/dev/null || true)
 }
 
+# Moves a built index into place with the mtime of a marker file made before the
+# build listed the entries, so anything moved while it ran is newer than the index.
+#   $1=built file  $2=index  $3=marker
+publish_index() {
+  touch -r "$3" "$1"
+  mv "$1" "$2"
+  rm -f "$3"
+}
+
 # Build TSV index from YAML frontmatter.
 # Column 8 is the path relative to the store root; column 9 carries visibility,
 # which is what resolves the path back to a directory. The slug is the basename
 # minus .md.
 build_index() {
-  local tmpfile
+  local tmpfile marker
   tmpfile=$(mktemp)
+  marker=$(mktemp)
   printf '%s\n' "$TSV_HEADER" > "$tmpfile"
   local dir visibility
   for dir in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
@@ -291,7 +301,7 @@ build_index() {
         "${f#"$dir"/}" "$visibility"
     done < <(corpus_files "$dir" live)
   done >> "$tmpfile"
-  mv "$tmpfile" "$INDEX"
+  publish_index "$tmpfile" "$INDEX" "$marker"
 }
 
 # Emit SQL that fills the index.db tables from the entries of one store.
@@ -367,8 +377,9 @@ emit_db_sql() {
 # unicode61 is what lets "tests" find "testing". Live AND archived entries are
 # indexed; archived rows only surface under --include-archive.
 build_db() {
-  local tmpdb
+  local tmpdb marker
   tmpdb=$(mktemp "$INDEX_DB.XXXXXX")
+  marker=$(mktemp)
   {
     echo "PRAGMA user_version=$DB_SCHEMA;"
     echo "CREATE TABLE entries(ekey TEXT PRIMARY KEY, date, status, project, tags, name, type, description, file, slug, visibility, archived INTEGER);"
@@ -385,8 +396,8 @@ build_db() {
     emit_db_sql "$ARCHIVE_PUBLIC_DIR" public 1 flat
     emit_db_sql "$ARCHIVE_PRIVATE_DIR" private 1 flat
     echo "COMMIT;"
-  } | sqlite3 -batch -init /dev/null "$tmpdb" || { rm -f "$tmpdb"; echo "index.db build failed" >&2; exit 1; }
-  mv "$tmpdb" "$INDEX_DB"
+  } | sqlite3 -batch -init /dev/null "$tmpdb" || { rm -f "$tmpdb" "$marker"; echo "index.db build failed" >&2; exit 1; }
+  publish_index "$tmpdb" "$INDEX_DB" "$marker"
 }
 
 # Rebuild index.db when requested, missing, any entry or corpus folder is newer, the

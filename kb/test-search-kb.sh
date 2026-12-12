@@ -363,6 +363,9 @@ out=$("$SEARCH" "eta-project-log" --full 2>&1)
 assert_contains "layout: folder rename without rebuild" "$out" "quokka"
 out=$("$SEARCH" "quokka" --brief 2>&1)
 assert_equals "layout: folder rename without rebuild (ranked)" "eta-project-log" "$(echo "$out" | slugs)"
+# A brief line prints without the file; the size line needs the path to resolve.
+out=$("$SEARCH" "quokka" --medium 2>&1)
+assert_contains "layout: folder rename without rebuild (ranked, file read)" "$out" "size:"
 mv "$KB/private/projects/demo2" "$KB/private/projects/demo"
 
 mkdir -p "$KB/private/rules"
@@ -372,7 +375,41 @@ out=$("$SEARCH" "eta-project-log" --full 2>&1)
 assert_contains "layout: move without rebuild" "$out" "quokka"
 out=$("$SEARCH" "quokka" --brief 2>&1)
 assert_equals "layout: move without rebuild (ranked)" "eta-project-log" "$(echo "$out" | slugs)"
+out=$("$SEARCH" "quokka" --medium 2>&1)
+assert_contains "layout: move without rebuild (ranked, file read)" "$out" "size:"
 mv "$KB/private/rules/eta-project-log.md" "$KB/private/projects/demo/"
+
+# A move while a rebuild is running: the awk on PATH moves MOVE_FROM when the build
+# hands it the file MOVE_ON, after the listing and before the index is written.
+mkdir -p "$WORK/shim"
+printf '#!/bin/sh\ncase "$*" in *"$MOVE_ON"*) [ -e "$MOVE_FROM" ] && mv "$MOVE_FROM" "$MOVE_TO" ;; esac\nexec %s "$@"\n' \
+  "$(command -v awk)" > "$WORK/shim/awk"
+chmod +x "$WORK/shim/awk"
+from="$KB/private/gamma-signup-flow.md"
+to="$KB/private/rules/gamma-signup-flow.md"
+# move_during FILE ARGS... -> search with the move armed on FILE.
+move_during() {
+  local on="$1"
+  shift
+  MOVE_ON="$on" MOVE_FROM="$from" MOVE_TO="$to" PATH="$WORK/shim:$PATH" "$SEARCH" "$@" >/dev/null 2>&1
+}
+
+# eta-project-log is the last file index.tsv reads.
+rm "$KB/index.tsv"
+move_during eta-project-log.md --brief
+assert_equals "layout: move during rebuild (tsv, moved)" "" "$(ls "$from" 2>/dev/null || true)"
+out=$("$SEARCH" "gamma-signup-flow" --full 2>&1)
+assert_contains "layout: move during rebuild (tsv)" "$out" "must be verified"
+mv "$to" "$from"
+
+# zeta-archived-private is the last file index.db reads.
+"$SEARCH" --brief >/dev/null
+rm "$KB/index.db"
+move_during zeta-archived-private.md "confirmation" --brief
+assert_equals "layout: move during rebuild (db, moved)" "" "$(ls "$from" 2>/dev/null || true)"
+out=$("$SEARCH" "confirmation" --full 2>&1)
+assert_contains "layout: move during rebuild (db)" "$out" "must be verified"
+mv "$to" "$from"
 
 # An index from before the path column: same columns and rows, basenames only.
 "$SEARCH" --brief >/dev/null
