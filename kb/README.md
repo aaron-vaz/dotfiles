@@ -1,6 +1,6 @@
 # Knowledge base
 
-Shared agent knowledge base, used from `~/.agents/kb`. Public entries are in `entries/` (published with this repo); private entries are in `~/.agents/kb/private/` and never enter the repo. `archive/{entries,private}` holds retired ones. Only top-level `*.md` of those directories is corpus.
+Shared agent knowledge base, used from `~/.agents/kb`. Public entries are in `entries/` (published with this repo); private entries are in `~/.agents/kb/private/` and never enter the repo. Each store files them in `rules/` and `projects/<name>/`, with retired ones under its `archive/`; [AGENTS.md](AGENTS.md) says what goes where. Only `*.md` directly in a store, its `rules/`, its `projects/<name>/` and the same places under `archive/` is corpus, never `AGENTS.md`, `README.md` or a hidden name. The older `~/.agents/kb/archive/{entries,private}` is still read as archived.
 
 ## Layers
 
@@ -14,16 +14,16 @@ They are independent: embeddings never decide what is mandatory (only `critical:
 
 ## Install
 
-`kb/install.sh` links the scripts, Python modules, templates and `entries/` into `~/.agents/kb`; re-run it after a file is added. If the modules are missing there, the session hook prints only the brief project lines, the reminder hook is silent and `--semantic`/`--hybrid` exit 3. `action-routes.json` is read from the repo through the `kb_reminder.py` link.
+`kb/install.sh` links the scripts, Python modules, templates, `AGENTS.md` and `entries/` into `~/.agents/kb`; re-run it after a file is added. If the modules are missing there, the session hook prints only the brief project lines, the reminder hook is silent and `--semantic`/`--hybrid` exit 3. `action-routes.json` is read from the repo through the `kb_reminder.py` link.
 
 ## Entry format
 
-Start from `TEMPLATE.md`, or `TEMPLATE-feedback.md` for `feedback`/`user`/`reference`. Write to `private/` unless the entry is publishable. The slug is the file name without `.md`.
+Start from `TEMPLATE.md`, or `TEMPLATE-feedback.md` for `feedback`/`user`/`reference`. Write to `private/` unless the entry is publishable, in the folder [AGENTS.md](AGENTS.md) gives for its type. The slug is the file name without `.md`.
 
 - Frontmatter is flat `key: value` lines (inline `[a, b]` lists). Nested or block metadata is rejected by the Python parser, so hooks and semantic search skip such an entry. Blank lines and HTML comments may precede the opening `---`.
 - Optional `critical: true`: the description is injected at every session start, or only in its `project:` if set. Only the literal `true` counts. Keep these rare.
 - `type: plan` entries are hidden from listings and searches unless `--include-plans` or `--type plan` is given. In keyword mode, reading one by exact slug still works; `--semantic`/`--hybrid` need `--include-plans` or `--type plan` even for an exact slug.
-- `audit-kb.sh` reports missing metadata, stale entries, bad `critical:` values and mandatory context over budget.
+- `audit-kb.sh` reports missing metadata, stale entries, bad `critical:` values, mandatory context over budget, duplicate slugs, and unfiled or misfiled entries.
 
 ## Search
 

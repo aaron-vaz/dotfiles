@@ -12,6 +12,8 @@ outcome: ""
 expires: YYYY-MM-DD
 ---
 
+<!-- File this in `projects/<name>/` of `private/` (`entries/` only if publishable): see ~/.agents/kb/AGENTS.md. Delete this comment. -->
+
 ## Context
 
 Why this session happened. What problem or question initiated it.

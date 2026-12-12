@@ -11,7 +11,8 @@
 #   ~/.agents/kb/            canonical location
 #     entries/    -> this repo's kb/entries  (PUBLIC — tracked and published)
 #     private/                               (never tracked, never symlinked)
-#     search-kb.sh, audit-kb.sh, TEMPLATE*.md -> this repo
+#       each store holds rules/, projects/<name>/ and archive/ (see AGENTS.md)
+#     search-kb.sh, audit-kb.sh, AGENTS.md, TEMPLATE*.md -> this repo
 #     kbentry.py, kb_context.py, kb_reminder.py, kb_semantic.py,
 #     setup-semantic.sh, requirements-semantic.txt -> this repo
 #     action-routes.local.json               (optional, per machine: created
@@ -37,7 +38,7 @@ mkdir -p "$KB_HOME"
 
 # Scripts and templates live in the repo. requirements-semantic.txt is linked
 # because setup-semantic.sh looks for it beside the path it was run from.
-for f in search-kb.sh audit-kb.sh TEMPLATE.md TEMPLATE-feedback.md \
+for f in search-kb.sh audit-kb.sh AGENTS.md TEMPLATE.md TEMPLATE-feedback.md \
          kbentry.py kb_context.py kb_reminder.py kb_semantic.py \
          setup-semantic.sh requirements-semantic.txt; do
   if [ -f "$KB_SRC/$f" ]; then

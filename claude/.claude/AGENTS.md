@@ -66,7 +66,7 @@ Symlinks to other repos on this machine. **ALWAYS use this for repo discovery, n
 
 **Before saving anything, check this file first** — grep/read relevant section to see if already covered before writing new entry anywhere.
 
-1. **Correction, standing rule, durable user/reference fact** (don't do X / always do Y / who I am / where to find Z) → **IMMEDIATELY write same turn, unprompted**, as `type: feedback`/`user`/`reference` KB entry using `~/.agents/kb/TEMPLATE-feedback.md` schema (frontmatter, `**Why:**`, `**How to apply:**`, `Related: [[wikilinks]]`). **DO NOT** just verbally acknowledge — capture now or re-teach next session. Add one-line pointer here only if high-frequency enough to justify always-loaded cost (rare — most rules belong paged-in).
+1. **Correction, standing rule, durable user/reference fact** (don't do X / always do Y / who I am / where to find Z) → **IMMEDIATELY write same turn, unprompted**, as `type: feedback`/`user`/`reference` KB entry using `~/.agents/kb/TEMPLATE-feedback.md` schema (frontmatter, `**Why:**`, `**How to apply:**`, `Related: [[wikilinks]]`), filed in `~/.agents/kb/private/rules/` unless publishable. **DO NOT** just verbally acknowledge — capture now or re-teach next session. Add one-line pointer here only if high-frequency enough to justify always-loaded cost (rare — most rules belong paged-in).
 2. **Session-specific knowledge worth preserving** → KB entry (`~/.agents/kb/private/` by default; `entries/` only if it names nothing employer- or private-product-specific — see Knowledge Base below)
    - **After completing significant work:** save KB entry with full session detail. Include: problem statement, step-by-step investigation, root cause, fix applied, validation. Detailed enough to reproduce or hand off without re-deriving.
 3. **Project-specific facts needed every session** → target repo's own `AGENTS.md` (sparingly)
@@ -100,7 +100,7 @@ location is a disclosure decision, not filing preference:
 | Store | Path | Contents |
 |-------|------|----------|
 | public | `~/.agents/kb/entries/` | Generic, publishable lessons. May be tracked in the dotfiles repo. |
-| private | `~/.agents/kb/private/` | Anything naming an employer, a private product, internal hosts/endpoints, or a private repo's internals. Never tracked, never symlinked into a repo. |
+| private | `~/.agents/kb/private/` (`rules/`, `projects/<name>/`) | Anything naming an employer, a private product, internal hosts/endpoints, or a private repo's internals. Never tracked, never symlinked into a repo. |
 
 - **Search reads both by default.** Private rows are marked with a leading `*`
   in `--brief`/`--medium`, and `--full` prefixes them with a `PRIVATE KB ENTRY`
@@ -110,6 +110,8 @@ location is a disclosure decision, not filing preference:
 - **When writing a new entry, default to `private/`.** Move it to `entries/`
   only after checking it names nothing employer- or private-product-specific.
 - `kb/index.tsv` carries private descriptions and is gitignored — keep it so.
+
+**Layout and filing:** `~/.agents/kb/AGENTS.md` (`rules/`, `projects/<name>/`, `archive/`).
 
 **Full content:** `~/.agents/kb/search-kb.sh <slug> --full` (resolves either
 store) or read `~/.agents/kb/{entries,private}/<slug>.md`.
@@ -262,7 +264,7 @@ See `~/.claude/references/session.md` for format details.
 
 ## Workflow Checkpoints
 
-**When starting significant work:** create KB entry draft at `~/.agents/kb/private/<YYYY-MM-DD>-<slug>.md` (public `entries/` only if publishable). Append progress throughout session — after each significant finding, decision, or constraint. Don't wait until end. Guards against context compaction losing work mid-session.
+**When starting significant work:** create KB entry draft at `~/.agents/kb/private/projects/<name>/<YYYY-MM-DD>-<slug>.md` (public `entries/` only if publishable). Append progress throughout session — after each significant finding, decision, or constraint. Don't wait until end. Guards against context compaction losing work mid-session.
 
 **Before commit:** full build passes, not just tests.
 
@@ -322,4 +324,4 @@ NOT auto-loaded — read only when relevant.
 | Can't find memory/conversation | `grep -r` in `~/.claude/sessions/`, `~/.agents/kb/private/`, or `~/.agents/kb/entries/` |
 | Hook not firing | `chmod +x ~/.claude/hooks/*.sh`; check settings.json hook syntax |
 | KB search not found | `~/.agents/kb/search-kb.sh --rebuild-index` |
-| `git add kb/index.tsv` rejected | `kb/index.tsv` is gitignored — auto-generated. Stage only `kb/entries/*.md` |
+| `git add kb/index.tsv` rejected | `kb/index.tsv` is gitignored — auto-generated. Stage only paths under `kb/entries/` |
