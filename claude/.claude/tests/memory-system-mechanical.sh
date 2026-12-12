@@ -207,7 +207,9 @@ else
 fi
 
 # Nothing naming the employer may sit in the public store.
-LEAK=$(grep -RilE 'REDACTED|REDACTED|REDACTED|REDACTED|@REDACTEDgroup' "$PUB/" 2>/dev/null || true)
+# One target for the leak scan and for T8f's proof that it read something.
+pub_scan() { grep -R "$@" "$PUB/" 2>/dev/null; }
+LEAK=$(pub_scan -ilE 'REDACTED|REDACTED|REDACTED|REDACTED|@REDACTEDgroup' || true)
 if [[ -z "$LEAK" ]]; then
   ok "T8d: no employer references in the public KB store"
 else
@@ -216,7 +218,7 @@ fi
 
 # An empty leak result proves nothing if the scan read no file.
 PUB_FILES=$(find -L "$PUB" -name '*.md' | wc -l | tr -d ' ')
-SCANNED=$(grep -Rl '' "$PUB/" 2>/dev/null | grep -c '\.md$' || true)
+SCANNED=$(pub_scan -l '' | grep -c '\.md$' || true)
 if [[ "$PUB_FILES" -gt 0 ]] && [[ "$SCANNED" -gt 0 ]]; then
   ok "T8f: leak scan read at least one public entry ($SCANNED of $PUB_FILES)"
 else
