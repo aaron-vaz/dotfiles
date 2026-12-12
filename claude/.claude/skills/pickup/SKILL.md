@@ -19,13 +19,12 @@ Restore state from a `/checkpoint` KB entry and resume work.
 ### 2. Load the entry
 
 ```bash
-~/.agents/kb/search-kb.sh --full <slug>
+~/.agents/kb/search-kb.sh <slug> --all --full
 ```
 
-If that misses (entry moved/renamed), fall back to a direct read, then a glob for a partial/fragment slug:
+If that misses (entry moved/renamed), find the file in both stores, then read the path it prints. The pattern also matches a partial/fragment slug:
 ```bash
-cat ~/.agents/kb/private/<slug>.md 2>/dev/null || cat ~/.agents/kb/entries/<slug>.md 2>/dev/null
-ls ~/.agents/kb/private/*<slug>*.md ~/.agents/kb/entries/*<slug>*.md 2>/dev/null
+find -L ~/.agents/kb/private ~/.agents/kb/entries -path '*/archive' -prune -o -name "*<slug>*.md" -print
 ```
 
 ### 3. Verify before touching anything

@@ -2,7 +2,7 @@
 
 ## Knowledge Base
 
-Curated feature/session knowledge in two stores: private `~/.agents/kb/private/` (default for new entries) and public `~/.agents/kb/entries/` (only entries naming nothing employer- or private-product-specific).
+Curated feature/session knowledge in two stores: private `~/.agents/kb/private/` (default for new entries) and public `~/.agents/kb/entries/` (only entries naming nothing employer- or private-product-specific). Layout and filing: `~/.agents/kb/AGENTS.md`.
 
 ### Search
 
@@ -27,7 +27,7 @@ Entry format, semantic search, hooks and action routes: `kb/README.md` in the do
 
 ### Design
 
-- **Flat entry directories, no topic subdirectories.** Tags do the categorisation, because forcing one category on a cross-cutting entry creates friction.
+- **Folders by type and project (`rules/`, `projects/<name>/`, `archive/`), no topic subdirectories.** Tags do the categorisation, because forcing one category on a cross-cutting entry creates friction.
 - **A TSV index instead of parsing frontmatter on every search.** `index.tsv` is a generated cache that rebuilds when any entry is newer than it, and it is gitignored (`git add kb/index.tsv` is rejected for that reason). Grepping one TSV is faster than parsing dozens of YAML headers.
 - **Shell first, extras optional.** Keyword search and listing need only shell and `sqlite3`; session-context Part B, the action-reminder hook and the audit's budget check use stdlib Python 3.9+ (skipped silently if absent); `--semantic`/`--hybrid` need the optional venv (`kb/setup-semantic.sh`).
 - **SessionStart output is injected as a system reminder, so it stays short and silent when empty.** `hooks/kb-session-context.sh` caps the project brief lines with `head -8`, bounds the rest by a character budget (mandatory rules excepted), and prints a header only when something matched.
@@ -53,14 +53,14 @@ active (default) → stale (expires date passed) → promoted (graduated to skil
 
 ### Adding New Entries
 
-Use `~/.agents/kb/TEMPLATE.md`. Fill in frontmatter, set `expires` to 90 days out, write to `kb/private/YYYY-MM-DD-<slug>.md` (move to `kb/entries/` only if publishable).
+Use `~/.agents/kb/TEMPLATE.md`. Fill in frontmatter, set `expires` to 90 days out, write to `kb/private/projects/<name>/YYYY-MM-DD-<slug>.md`, or to `kb/private/rules/` for `feedback`/`user`/`reference` (`mkdir -p` the folder first; move to `kb/entries/`, same folders, only if publishable).
 
 Or invoke `/session-archiver` to archive a valuable session manually.
 
 ## Information Placement
 
 1. **Cross-project rules/preferences** → `~/.claude/AGENTS.md`
-2. **Feature-specific knowledge** → KB entry (`~/.agents/kb/private/` by default; `entries/` only if publishable)
+2. **Feature-specific knowledge** → KB entry (`~/.agents/kb/private/projects/<name>/` by default; `entries/projects/<name>/` only if publishable)
 3. **Project-specific conventions** → `<project>/AGENTS.md`
 
 ## Ideas & Brainstorming

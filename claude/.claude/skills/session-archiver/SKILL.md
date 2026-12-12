@@ -54,7 +54,9 @@ If an existing entry already covers the same decision/root cause, skip or note a
 
 ### Step 4: Create KB Entry
 
-Write to `~/.agents/kb/private/<date>-<slug>.md` (use public `~/.agents/kb/entries/` only for entries confirmed publishable) with YAML frontmatter:
+Write to `~/.agents/kb/private/projects/<folder>/<date>-<slug>.md`; a `feedback`, `user` or `reference` entry goes to `~/.agents/kb/private/rules/<date>-<slug>.md` instead. `mkdir -p` the folder first. Use public `~/.agents/kb/entries/` (same folders) only for entries confirmed publishable. Which folder and which store: `~/.agents/kb/AGENTS.md`.
+
+YAML frontmatter:
 ```yaml
 ---
 name: <short-slug>
