@@ -1,6 +1,6 @@
 # Knowledge base
 
-Shared agent knowledge base, used from `~/.agents/kb`. Public entries are in `entries/` (published with this repo); private entries are in `~/.agents/kb/private/` and never enter the repo. Each store files them in `rules/` and `projects/<name>/`, with retired ones under its `archive/`; [AGENTS.md](AGENTS.md) says what goes where. Only `*.md` directly in a store, its `rules/`, its `projects/<name>/` and the same places under `archive/` is corpus, never `AGENTS.md`, `README.md` or a hidden name. The older `~/.agents/kb/archive/{entries,private}` is still read as archived.
+Shared agent knowledge base, used from `~/.agents/kb`. Public entries are in `entries/` (published with this repo); private entries are in `~/.agents/kb/private/` and never enter the repo. Each store files them in `rules/` and `projects/<name>/`, with retired ones under its `archive/`; [AGENTS.md](AGENTS.md) says what goes where. Only `*.md` directly in a store, its `rules/`, its `projects/<name>/` and the same places under `archive/` is corpus, never `AGENTS.md`, `README.md` or a hidden name.
 
 ## Layers
 
