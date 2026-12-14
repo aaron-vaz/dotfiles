@@ -110,7 +110,8 @@ location is a disclosure decision, not filing preference:
 - **Choose the store by content, at the time of writing.** Use public `entries/`
   if the entry names no employer, private product or repo, internal host, other
   person or account detail. A standing rule about how agents work is usually
-  public. If it names one of these, or you are not sure, use `private/`. A public
+  public: write it as its general principle, without the names from the incident
+  that caused it. If it names one of these, or you are not sure, use `private/`. A public
   entry never links to a private one.
 - `kb/index.tsv` carries private descriptions and is gitignored — keep it so.
 
