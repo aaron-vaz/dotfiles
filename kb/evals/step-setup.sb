@@ -1,0 +1,6 @@
+; the setup script and any helper beside it
+(allow process-exec (subpath @CASE@))
+; setup builds the files and repos that the agent starts with
+(allow file-write* (subpath "@RUN@"))
+; The runner puts its shim in bin, and a rename of the run dir would move bin and logs with it.
+(deny file-write* (literal "@RUN@") (subpath "@RUN@/bin"))

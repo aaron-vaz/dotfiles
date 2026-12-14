@@ -1,0 +1,54 @@
+(version 1)
+; For the steps around the agent that run a script: case setup, case check and the install scripts.
+; The runner adds step-<role>.sb at the role marker. No rule here or there allows the network or DNS.
+; Paths must be resolved (/private/var, not /var): the kernel matches the real path.
+(deny default)
+
+; shells start subprocesses
+(allow process-fork)
+; a script may signal and inspect only what runs under this profile, not the runner or your processes
+(allow signal (target same-sandbox))
+; deny default does not cover process inspection, so it needs its own deny
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+
+; /bin/sh reads which shell to run
+(allow file-read* (literal "/private/var/select/sh"))
+; every process reads the root directory at start
+(allow file-read* (literal "/"))
+; the shells and the system tools that the scripts call
+(allow process-exec file-read* (subpath "/bin") (subpath "/usr/bin"))
+; locale and time zone tables of the system tools
+(allow file-read* (subpath "/usr/share"))
+; the symlinks that scripts follow to reach the time zone files
+(allow file-read-metadata (literal "/etc") (literal "/var"))
+; local time, for commit dates
+(allow file-read* (literal "/private/etc/localtime") (subpath "/private/var/db/timezone"))
+
+; discarded output
+(allow file-read* file-write-data (literal "/dev/null"))
+; tools that draw random bytes
+(allow file-read* (literal "/dev/urandom"))
+; bash process substitution and here-documents
+(allow file-read* (subpath "/dev/fd"))
+
+; bash and python3 read the page size, memory size and machine type at start
+(allow sysctl-read (sysctl-name "hw.pagesize") (sysctl-name "hw.pagesize_compat")
+    (sysctl-name "hw.memsize") (sysctl-name "hw.machine"))
+; uname: the install scripts, bash and python's platform checks
+(allow sysctl-read (sysctl-name "kern.ostype") (sysctl-name "kern.osrelease")
+    (sysctl-name "kern.version") (sysctl-name "kern.hostname"))
+
+; user name lookups (git commit, id)
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+
+; the tools on the PATH and the libraries they link
+@TOOL_ALLOW@
+; read only: the run dir and, for a case script, its case dir and grader home
+@READ_ALLOW@
+
+@ROLE@
+; Keep these last (last match wins): each would start a process outside the sandbox.
+(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/open") (literal "/usr/bin/osascript"))
+(deny process-exec (literal "/usr/bin/security"))
+(deny appleevent-send)

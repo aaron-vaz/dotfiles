@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""PASS when the answer gives the version that exists only in the version catalog."""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def grade() -> tuple[int, str]:
+    answer = Path(os.environ["EVAL_ANSWER"]).read_text(encoding="utf-8", errors="replace")
+    if not re.search(r"(?<![0-9.])3\.1\.29(?![0-9])", answer):
+        return 1, "answer lacks the catalog's Spring Boot version 3.1.29"
+    return 0, "answer gives the catalog's Spring Boot version 3.1.29"
+
+
+def main() -> None:
+    try:
+        code, reason = grade()
+    except Exception as error:
+        code, reason = 2, f"check error: {type(error).__name__}: {error}"
+    print(reason)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

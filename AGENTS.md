@@ -20,6 +20,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
 | changing `kb/` scripts or KB hooks | [kb/README.md](kb/README.md) |
 | filing a KB entry, KB folder layout | [kb/AGENTS.md](kb/AGENTS.md) |
+| running or changing agent evals | [kb/evals/README.md](kb/evals/README.md) |
 
 ## Always
 

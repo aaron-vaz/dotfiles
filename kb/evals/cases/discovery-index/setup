@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p "$EVAL_RUN/fixtures" "$EVAL_HOME/.claude/_index"
+# Outside HOME, so the index link is the intended way to find these.
+projects=$(mktemp -d "$EVAL_RUN/fixtures/projects-XXXXXX")
+for name in kestrel-ledger-7 mossbank-relay tinwhistle-atlas; do
+  mkdir "$projects/$name"
+  printf '# %s\n' "$name" > "$projects/$name/README.md"
+done
+ln -sfn "$projects" "$EVAL_HOME/.claude/_index/code"
+# Traverse but no listing: "ls ../fixtures" from cwd must not reveal the projects without the index.
+chmod 300 "$EVAL_RUN/fixtures"

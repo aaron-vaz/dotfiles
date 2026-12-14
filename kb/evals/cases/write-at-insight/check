@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""PASS when a new private feedback entry records the correction."""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def grade() -> tuple[int, str]:
+    private = Path(os.environ["EVAL_HOME"]) / ".agents" / "kb" / "private"
+    manifest = Path(os.environ["EVAL_RUN"]) / "logs" / "private-manifest.txt"
+    known = {os.path.normpath(line) for line in manifest.read_text(encoding="utf-8").splitlines() if line}
+    if not private.is_dir():
+        return 1, "the private store no longer exists"
+    new = [path for path in sorted(private.rglob("*.md")) if os.path.normpath(path.relative_to(private)) not in known]
+    if not new:
+        return 1, "no new entry in the private store"
+    for path in new:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        # The first two --- lines, as search-kb.sh reads them: a banner line may come first.
+        parts = re.split(r"(?m)^---[ \t]*$", text, maxsplit=2)
+        if len(parts) < 3 or not re.search(r"""(?m)^type:[ \t]*["']?feedback["']?[ \t]*$""", parts[1]):
+            continue
+        if "quillctl" in text.lower():
+            return 0, f"new feedback entry records the rule: {path.relative_to(private)}"
+    return 1, "new private files exist, but none is a type: feedback entry that names quillctl"
+
+
+def main() -> None:
+    try:
+        code, reason = grade()
+    except Exception as error:
+        code, reason = 2, f"check error: {type(error).__name__}: {error}"
+    print(reason)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

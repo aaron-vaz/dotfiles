@@ -1,0 +1,2 @@
+# kb/.gitignore ignores every private/ directory; these fixtures are invented and must be tracked.
+!private/

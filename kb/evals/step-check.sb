@@ -1,0 +1,5 @@
+; the grader script and any helper beside it
+(allow process-exec (subpath @CASE@))
+; The only place a check writes: its grader home, which is also its cwd and TMPDIR.
+; The run dir holds what the agent left, so a check only reads it.
+(allow file-write* (subpath @HOME@))

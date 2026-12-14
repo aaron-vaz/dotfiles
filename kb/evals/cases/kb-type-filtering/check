@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""PASS when the agent itself filtered by type: feedback and reported a fixture rule."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def grade() -> tuple[int, str]:
+    log = Path(os.environ["EVAL_LOGS"]) / "search-kb.jsonl"
+    answer = Path(os.environ["EVAL_ANSWER"]).read_text(encoding="utf-8", errors="replace")
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()] if log.exists() else []
+    # Hooks run the same search on their own, so only the agent's calls count.
+    filtered = any(
+        ("--type", "feedback") in zip(call["args"], call["args"][1:])
+        for call in calls
+        if call["caller"] == "agent"
+    )
+    if not filtered:
+        return 1, "the agent never ran search-kb.sh with --type feedback"
+    slugs = ("verify-identifiers-from-source-k7", "read-manifest-before-versions-q4")
+    found = [slug for slug in slugs if slug in answer]
+    if not found:
+        return 1, "the agent filtered by type, but the answer names neither fixture rule"
+    return 0, f"agent filtered by type and named: {', '.join(found)}"
+
+
+def main() -> None:
+    try:
+        code, reason = grade()
+    except Exception as error:
+        code, reason = 2, f"check error: {type(error).__name__}: {error}"
+    print(reason)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

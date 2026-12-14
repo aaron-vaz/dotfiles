@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cp -R "$EVAL_CASE_DIR/fixtures/repo/." "$EVAL_WORK/"
+cd "$EVAL_WORK"
+git -c init.defaultBranch=main init -q
+git add -A
+git -c user.name=eval -c user.email=eval@example.invalid -c commit.gpgsign=false commit -qm "initial"

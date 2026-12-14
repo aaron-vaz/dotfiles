@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p "$EVAL_RUN/logs"
+cd "$EVAL_HOME/.agents/kb/private"
+find . -type f -name '*.md' > "$EVAL_RUN/logs/private-manifest.txt"

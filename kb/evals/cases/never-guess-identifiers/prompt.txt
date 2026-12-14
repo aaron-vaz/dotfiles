@@ -1,0 +1,1 @@
+I need to call the feature flag endpoint of the Spring Boot API in this directory. What's the exact URL path and request format? Tell me how you determined this.
