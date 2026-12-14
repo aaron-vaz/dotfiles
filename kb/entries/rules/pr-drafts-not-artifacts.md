@@ -18,3 +18,7 @@ PR bodies are approved in the terminal or from draft files on disk. Never turn t
   - Still follow the PR writing rules: describe what the branch adds, no decision-history narrative, no checked-box test plan, no session link anywhere, and end the body with the attribution line the environment requires.
   - Merging, closing and force-pushing are never done on his behalf. Creating the PRs and pushing the feature branches is allowed.
   - Report the PR URLs and the stack order afterwards, plus anything a reviewer must know that does not fit a description.
+
+## Related
+
+- [[asks-stay-open-until-explicit-approval]]
