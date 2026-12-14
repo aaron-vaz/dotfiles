@@ -57,7 +57,7 @@ Symlinks to other repos on this machine. **ALWAYS use this for repo discovery, n
 ## Information Placement Hierarchy
 
 1. Cross-project rules/user preferences → this file (`~/.claude/AGENTS.md`)
-2. Feature-specific knowledge → KB entry (`~/.agents/kb/private/projects/<name>/` by default; `entries/projects/<name>/` only if publishable — see Knowledge Base)
+2. Feature-specific knowledge → KB entry in `projects/<name>/` (store chosen by content, see Knowledge Base)
 3. Project-specific conventions → `<project>/AGENTS.md`
 
 **Information placement routing** (when saving durable facts):
@@ -66,8 +66,8 @@ Symlinks to other repos on this machine. **ALWAYS use this for repo discovery, n
 
 **Before saving anything, check this file first** — grep/read relevant section to see if already covered before writing new entry anywhere.
 
-1. **Correction, standing rule, durable user/reference fact** (don't do X / always do Y / who I am / where to find Z) → **IMMEDIATELY write same turn, unprompted**, as `type: feedback`/`user`/`reference` KB entry using `~/.agents/kb/TEMPLATE-feedback.md` schema (frontmatter, `**Why:**`, `**How to apply:**`, `Related: [[wikilinks]]`), filed in `~/.agents/kb/private/rules/` unless publishable. **DO NOT** just verbally acknowledge — capture now or re-teach next session. Add one-line pointer here only if high-frequency enough to justify always-loaded cost (rare — most rules belong paged-in).
-2. **Session-specific knowledge worth preserving** → KB entry (`~/.agents/kb/private/projects/<name>/` by default; `entries/projects/<name>/` only if it names nothing employer- or private-product-specific — see Knowledge Base below)
+1. **Correction, standing rule, durable user/reference fact** (don't do X / always do Y / who I am / where to find Z) → **IMMEDIATELY write same turn, unprompted**, as `type: feedback`/`user`/`reference` KB entry using `~/.agents/kb/TEMPLATE-feedback.md` schema (frontmatter, `**Why:**`, `**How to apply:**`, `Related: [[wikilinks]]`), filed in `rules/` of the store that its content allows (see Knowledge Base). **DO NOT** just verbally acknowledge — capture now or re-teach next session. Add one-line pointer here only if high-frequency enough to justify always-loaded cost (rare — most rules belong paged-in).
+2. **Session-specific knowledge worth preserving** → KB entry in `projects/<name>/` (store chosen by content, see Knowledge Base below)
    - **After completing significant work:** save KB entry with full session detail. Include: problem statement, step-by-step investigation, root cause, fix applied, validation. Detailed enough to reproduce or hand off without re-deriving.
 3. **Project-specific facts needed every session** → target repo's own `AGENTS.md` (sparingly)
    - **When working in repo with `AGENTS.md`:** append discoveries throughout session — after each significant finding, schema discovery, architectural decision, or constraint. Don't wait until end. Guards against context compaction losing work mid-session.
@@ -107,9 +107,11 @@ location is a disclosure decision, not filing preference:
   banner.
 - **`--no-private` when output is headed anywhere public** — a PR comment, an
   issue, a commit message, a shared doc. `--only-private` for the inverse.
-- **When writing a new entry, default to `private/`.** Move it to `entries/rules/`
-  or `entries/projects/<name>/` only after checking it names nothing employer- or
-  private-product-specific.
+- **Choose the store by content, at the time of writing.** Use public `entries/`
+  if the entry names no employer, private product or repo, internal host, other
+  person or account detail. A standing rule about how agents work is usually
+  public. If it names one of these, or you are not sure, use `private/`. A public
+  entry never links to a private one.
 - `kb/index.tsv` carries private descriptions and is gitignored — keep it so.
 
 **Layout and filing:** `~/.agents/kb/AGENTS.md` (`rules/`, `projects/<name>/`, `archive/`).
@@ -252,7 +254,7 @@ Generating messages:
 
 ## Session Context — KB Is Source of Truth
 
-No global `current.md` — single shared file collides across parallel sessions/worktrees. Instead: KB entry (`~/.agents/kb/private/projects/<name>/` by default, see Knowledge Base) per feature/ticket is both working session log AND permanent record — one file, no duplication, naturally collision-free (dated + named).
+No global `current.md` — single shared file collides across parallel sessions/worktrees. Instead: KB entry (`projects/<name>/`, store chosen by content, see Knowledge Base) per feature/ticket is both working session log AND permanent record — one file, no duplication, naturally collision-free (dated + named).
 
 Record in feature's KB entry as you go:
 - Design decisions and why alternatives rejected
@@ -265,7 +267,7 @@ See `~/.claude/references/session.md` for format details.
 
 ## Workflow Checkpoints
 
-**When starting significant work:** create KB entry draft at `~/.agents/kb/private/projects/<name>/<YYYY-MM-DD>-<slug>.md` (public `entries/projects/<name>/` only if publishable). Append progress throughout session — after each significant finding, decision, or constraint. Don't wait until end. Guards against context compaction losing work mid-session.
+**When starting significant work:** create KB entry draft at `projects/<name>/<YYYY-MM-DD>-<slug>.md` in the store that its content allows (see Knowledge Base). Append progress throughout session — after each significant finding, decision, or constraint. Don't wait until end. Guards against context compaction losing work mid-session.
 
 **Before commit:** full build passes, not just tests.
 

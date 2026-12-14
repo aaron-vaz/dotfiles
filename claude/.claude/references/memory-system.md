@@ -2,7 +2,7 @@
 
 ## Knowledge Base
 
-Curated feature/session knowledge in two stores: private `~/.agents/kb/private/` (default for new entries) and public `~/.agents/kb/entries/` (only entries naming nothing employer- or private-product-specific). Layout and filing: `~/.agents/kb/AGENTS.md`.
+Curated feature/session knowledge in two stores: private `~/.agents/kb/private/` and public `~/.agents/kb/entries/`. Choose by content at the time of writing (rule in `AGENTS.md`, Knowledge Base). Layout and filing: `~/.agents/kb/AGENTS.md`.
 
 ### Search
 
@@ -60,7 +60,7 @@ Or invoke `/session-archiver` to archive a valuable session manually.
 ## Information Placement
 
 1. **Cross-project rules/preferences** → `~/.claude/AGENTS.md`
-2. **Feature-specific knowledge** → KB entry (`~/.agents/kb/private/projects/<name>/` by default; `entries/projects/<name>/` only if publishable)
+2. **Feature-specific knowledge** → KB entry in `projects/<name>/` (store chosen by content)
 3. **Project-specific conventions** → `<project>/AGENTS.md`
 
 ## Ideas & Brainstorming

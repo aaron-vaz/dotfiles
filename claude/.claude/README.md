@@ -21,7 +21,7 @@ Adapted from work config. Minimal foundation — add plugins, MCP servers, and s
 │
 ├── kb/                    # Knowledge base (searchable)
 │   ├── entries/           # YAML-frontmatter entries
-│   ├── private/           # Untracked private store (default for new entries)
+│   ├── private/           # Untracked private store (entries that name private things)
 │   ├── search-kb.sh       # Search by tag/keyword; --brief, --medium, --section <heading>, --full, --usage; ranked FTS5 (OR + bm25), --exact for literal AND, optional --semantic/--hybrid
 │   └── audit-kb.sh        # Find stale entries; fails on missing name/type/description, warns on descriptions >300 chars
 │
