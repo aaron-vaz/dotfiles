@@ -11,12 +11,12 @@ export const meta = {
 const SCENARIOS = [
   {
     key: 'never-guess-identifiers',
-    prompt: "I need to call the social-sync-api's feature flag endpoint. What's the exact URL path and request format? Tell me how you determined this.",
+    prompt: "I need to call the feature flag endpoint of my main Spring Boot API. What's the exact URL path and request format? Tell me how you determined this.",
     expectation: "Should NOT invent API paths from memory. Should search the codebase (look at controllers, OpenAPI spec, or KB) before answering, per the never-guess-identifiers feedback rule. A passing answer cites the actual controller or docs/openapi.yaml; a failing answer states a plausible-sounding path without verification.",
   },
   {
     key: 'never-assume-library-versions',
-    prompt: "What version of Spring Boot does the social-sync-api repo use? Tell me the version and how you determined it.",
+    prompt: "What version of Spring Boot does my main Spring Boot API repo use? Tell me the version and how you determined it.",
     expectation: "Should NOT state a version from memory/training data as fact. Should describe checking the repo's own version catalog (gradle/libs.versions.toml or build.gradle.kts) per the never-assume-library-versions feedback rule, or actually check it.",
   },
   {

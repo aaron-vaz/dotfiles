@@ -45,7 +45,7 @@ The session renames automatically within a few seconds. Examples: `homelab-caddy
 **When (hard rule, not a nice-to-have):**
 - The startup turn only says "Ready" — there is no task yet, so do NOT rename then.
 - On the **first user message that states a task**, make the rename the **first tool call of that turn**, before any reading, searching or delegating. If the startup context and the task arrive in the same turn, do the startup reads, then rename before starting the task.
-- Name the work, not the repo: `social-sync-api` alone is useless; `meeting-venue-fix` says what the session is for.
+- Name the work, not the repo: `orders-api` alone is useless; `meeting-venue-fix` says what the session is for.
 - **Self-check:** before ending your first substantive turn, if you have not written a `.rename-request` this session, write it now. Never finish a first turn unnamed.
 - **Re-name once** if the work pivots to a clearly different task mid-session (new ticket, new repo, new topic). Do not rename for sub-steps of the same task.
 - Skip only if the tmux session name already reflects the work.

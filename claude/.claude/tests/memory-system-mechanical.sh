@@ -209,12 +209,25 @@ fi
 # Nothing naming the employer may sit in the public store.
 # One target for the leak scan and for T8f's proof that it read something.
 pub_scan() { grep -R "$@" "$PUB/" 2>/dev/null; }
-LEAK=$(pub_scan -ilE 'REDACTED|REDACTED|REDACTED|REDACTED|@REDACTEDgroup' || true)
-if [[ -z "$LEAK" ]]; then
-  ok "T8d: no employer references in the public KB store"
+# The pattern list names the employer, so it lives in the private store: this repo is public.
+PAT_SRC="${KB_LEAK_PATTERNS:-$PRIV/leak-patterns.txt}"
+PAT_TMP=$(mktemp)
+# A blank pattern line would match everything.
+[[ -f "$PAT_SRC" ]] && grep -vE '^[[:space:]]*(#|$)' "$PAT_SRC" > "$PAT_TMP"
+if [[ ! -s "$PAT_TMP" ]]; then
+  echo "SKIP: T8d: no leak patterns in $PAT_SRC"
 else
-  bad "T8d: employer references in public store: $LEAK"
+  LEAK=$(pub_scan -ilE -f "$PAT_TMP")
+  LEAK_RC=$?
+  if [[ "$LEAK_RC" -gt 1 ]]; then
+    bad "T8d: leak scan failed (grep rc=$LEAK_RC), check the patterns in $PAT_SRC"
+  elif [[ -z "$LEAK" ]]; then
+    ok "T8d: no employer references in the public KB store"
+  else
+    bad "T8d: employer references in public store: $LEAK"
+  fi
 fi
+rm -f "$PAT_TMP"
 
 # An empty leak result proves nothing if the scan read no file.
 PUB_FILES=$(find -L "$PUB" -name '*.md' | wc -l | tr -d ' ')
