@@ -5,13 +5,16 @@
 base-devel
 docker
 docker-compose
+ghostty
 git
 go
+gradle
 neovim
 openssh
 openssl
 rustup
 tmux
+ttf-jetbrains-mono
 zed
 zoxide
 zsh
