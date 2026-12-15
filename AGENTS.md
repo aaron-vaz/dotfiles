@@ -16,6 +16,8 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | adding or changing a module | [docs/agents/modules.md](docs/agents/modules.md), then [docs/agents/testing.md](docs/agents/testing.md) |
 | anything touching `~/.dotfiles.d`, or how `install`, `bin/up` and `.zshrc` find and load modules | [docs/agents/extensions.md](docs/agents/extensions.md) |
 | changing `install`, `bin/up` or `bin/dot`, or running the installer | [docs/agents/install.md](docs/agents/install.md) |
+| a repeatable task: add a package, a Mac app, a module, a new machine | [docs/agents/runbooks.md](docs/agents/runbooks.md) |
+| changing `arch/` or `docker/` | [arch/AGENTS.md](arch/AGENTS.md), [docker/AGENTS.md](docker/AGENTS.md) |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
 | agent config, KB, hooks, evals | the agent-home repo (`~/.agents`), not this repo: read its `AGENTS.md` |
