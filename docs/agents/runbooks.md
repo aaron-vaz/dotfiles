@@ -28,9 +28,10 @@ Numbered steps for the tasks that repeat. Rules and reasons live in the linked d
    HOME=$tmp/home PATH=$tmp/bin:$PATH ./install --only arch --no-update
    ```
 
-5. Commit as `feat(arch): ...`, staging only `arch/arch_packages`.
+5. Run `sh arch/test-pacman-install.sh`: it covers the installers with and without Omarchy against stubs.
+6. Commit as `feat(arch): ...`, staging only `arch/arch_packages`.
 
-Pitfall: one name that is not in an official repo makes `pacman -S` fail for the whole list.
+Pitfalls: one name that is not in an official repo makes `pacman -S` fail for the whole list. On Omarchy the install stops with "run 'omarchy update', then rerun this installer" when a package it would touch is behind the package database: run `omarchy update` in a terminal, then `./install --only arch --no-update` again. Do not work around it with `OMARCHY_ALLOW_DIRECT_PACMAN=1`.
 
 ## Add a macOS CLI tool
 
@@ -134,6 +135,7 @@ Linux and Omarchy:
 - `linux/omarchy.zsh` ports Omarchy's bash environment into zsh, and does nothing without Omarchy.
 - `tmux/install.sh` moves an Omarchy `~/.config/tmux/tmux.conf` aside as `tmux.conf.pre-dotfiles`, because it loads after `~/.tmux.conf` and overrides it.
 - On Omarchy, `up` runs `omarchy-update` instead of a direct `pacman -Syu`, which Omarchy's pacman hook aborts. It needs a terminal.
+- On Omarchy, the installers (`arch`, `gh`) check first whether the install would upgrade an installed package, which the same hook aborts, and stop with a message to run `omarchy update` ([arch/AGENTS.md](../../arch/AGENTS.md)).
 
 ## Change the docker module
 

@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. "$DOTFILES/arch/pacman-install.sh"
+
 # Reads package names on stdin, drops comments and blank lines (pacman accepts
 # neither), and calls pacman only when a name is left. The grep exit codes
 # are ignored on purpose: grep exits 1 on no output
@@ -19,7 +21,7 @@ install_packages()
   fi
 
   [ -n "$packages" ] || return 0
-  printf '%s\n' "$packages" | sudo pacman -S --needed --noconfirm -
+  printf '%s\n' "$packages" | pacman_install
 }
 
 if command -v pacman > /dev/null 2>&1

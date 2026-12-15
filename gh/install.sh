@@ -1,5 +1,7 @@
 #!/bin/sh
 
+. "$DOTFILES/arch/pacman-install.sh"
+
 # Installs gh from the package manager, which then keeps it up to date
 install_gh() {
   if command -v brew > /dev/null 2>&1
@@ -7,7 +9,7 @@ install_gh() {
     brew install gh
   elif command -v pacman > /dev/null 2>&1
   then
-    sudo pacman -S --noconfirm github-cli
+    echo github-cli | pacman_install
   elif command -v dnf > /dev/null 2>&1
   then
     sudo dnf install -y gh

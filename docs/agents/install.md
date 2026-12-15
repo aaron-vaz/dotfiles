@@ -37,6 +37,8 @@ after the install unless `--no-update` is given, so pass `--no-update` unless a 
 
 Modules run in alphabetical order, so `arch` (pacman) runs before `docker`: the docker package and its group exist when `docker/install.sh` enables the daemon and adds the user to the group. The docker module needs sudo and a running systemd, and only warns when a step fails.
 
+Modules run with `bash -e`, so a failing module stops `./install`. On Omarchy, `arch` (and `gh`) fail on purpose when the install would upgrade an installed package: run `omarchy update`, then `./install` again ([arch/AGENTS.md](../../arch/AGENTS.md)).
+
 ## Changing `install`
 
 It must run on the bash 3.2 that ships with macOS (see [shell.md](shell.md)).
