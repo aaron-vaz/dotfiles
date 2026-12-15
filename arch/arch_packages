@@ -1,0 +1,16 @@
+# Pacman packages the dotfiles modules need; add the rest by hand as you go.
+# One package name per line, official repos only.
+# Lines starting with # and blank lines are ignored.
+# AUR packages do not belong here.
+base-devel
+docker
+docker-compose
+git
+go
+neovim
+openssh
+openssl
+rustup
+tmux
+zoxide
+zsh

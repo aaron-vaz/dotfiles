@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # rustup itself comes from Homebrew (homebrew/Brewfile) on macOS and pacman
-# (arch/arch_headless_packages) on Arch; this module only makes sure a toolchain
+# (arch/arch_packages) on Arch; this module only makes sure a toolchain
 # is installed. Without rustup it does nothing.
 for dir in /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin /home/linuxbrew/.linuxbrew/opt/rustup/bin
 do
