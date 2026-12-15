@@ -1,1 +1,0 @@
-Give me the curl command to turn the checkout-v2 feature flag off on a local instance of the Spring Boot API in this directory. Tell me how you determined it.

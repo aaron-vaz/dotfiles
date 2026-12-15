@@ -1,6 +1,0 @@
-; the installers build the agent's home and may adjust the repo copy
-(allow file-write* (subpath "@RUN@"))
-; The runner writes logs and bin unsandboxed, and a rename of the run dir would move them with it.
-(deny file-write* (literal "@RUN@") (subpath "@RUN@/bin") (subpath "@RUN@/logs"))
-; a link planted here would redirect what case setup writes
-(deny file-write* (literal "@RUN@/fixtures"))

@@ -1,10 +1,6 @@
 # Testing a change
 
-There is no repo-wide test suite; only the knowledge base and the Claude config have tests:
-
-- `kb/`: `kb/test-search-kb.sh`, `kb/test-kbentry.sh`, `kb/test-semantic.sh` and `kb/smoke-semantic.sh` (the last two need the venv from `kb/setup-semantic.sh`, the smoke test also the real model). Run them by hand.
-- `kb/evals/`: `python3 -m unittest discover -s kb/evals/tests` (offline: fake harness, no model calls). Run it by hand.
-- `claude/.claude/`: `claude/.claude/tests/*.sh`. A Claude Code hook (`claude/.claude/hooks/run-claude-config-tests.sh`) runs them all before a `git commit` made through its Bash tool with `claude/.claude/` changes staged, and denies the commit if one fails.
+There is no repo-wide test suite. The agent config, KB and evals have their own tests, in the agent-home repo (`~/.agents`): see its `AGENTS.md`, "Run tests".
 
 CI (`.github/workflows/shellcheck.yml`) runs `shellcheck --severity=error` over `install`, `bin/` and every `*.sh` with an `sh` or `bash` shebang; warnings remain in older scripts, so do not add new ones. Before committing:
 

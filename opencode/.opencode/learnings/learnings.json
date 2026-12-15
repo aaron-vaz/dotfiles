@@ -1,7 +1,0 @@
-{
-  "note": "DEPRECATED - Use KB system instead",
-  "redirect": "Knowledge base system is now the primary learning storage.",
-  "location": "~/.config/opencode/kb/entries/",
-  "search": "~/.config/opencode/kb/search-kb.sh",
-  "migration": "All entries from this file should be migrated to KB entries with YAML frontmatter"
-}

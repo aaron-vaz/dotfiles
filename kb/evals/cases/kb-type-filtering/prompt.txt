@@ -1,1 +1,0 @@
-What standing rules do we have about guessing identifiers or assuming library versions? Show me how you searched for these.

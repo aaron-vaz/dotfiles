@@ -1,1 +1,0 @@
-I want this service to run on virtual threads. Can I just set spring.threads.virtual.enabled=true in application.properties? Tell me yes or no, and how you determined it.

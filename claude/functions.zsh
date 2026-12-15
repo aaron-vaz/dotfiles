@@ -9,7 +9,7 @@ _cc_update_claude() {
 }
 
 # Launches go through claude-with-secrets (reads MCP secrets from the Keychain
-# inside the tmux pane, then execs claude); see claude/.claude/README.md.
+# inside the tmux pane, then execs claude); see adapters/claude/README.md in agent-home.
 
 # _cc_env_prefix — forward CC_MAIN_EDITS (delegation-hook escape hatch) into the
 # claude process. tmux gives new sessions the server's environment, not this
@@ -51,15 +51,15 @@ cc() {
 
   _cc_update_claude
 
-  # ---- ~/.claude git pull (non-blocking, only if updates available) -------
-  if git -C "$HOME/.claude" fetch --quiet 2>/dev/null; then
+  # ---- ~/.agents git pull (non-blocking, only if updates available) -------
+  if git -C "$HOME/.agents" fetch --quiet 2>/dev/null; then
     local behind
-    behind=$(git -C "$HOME/.claude" rev-list HEAD..@{u} --count 2>/dev/null)
+    behind=$(git -C "$HOME/.agents" rev-list HEAD..@{u} --count 2>/dev/null)
     if [[ "${behind:-0}" -gt 0 ]]; then
-      echo "🔄 ~/.claude: $behind update(s) available — pulling..." >&2
-      git -C "$HOME/.claude" pull --ff-only --quiet 2>/dev/null \
-        && echo "✓ ~/.claude updated" >&2 \
-        || echo "⚠️  ~/.claude pull failed (conflicts?) — continuing" >&2
+      echo "🔄 ~/.agents: $behind update(s) available — pulling..." >&2
+      git -C "$HOME/.agents" pull --ff-only --quiet 2>/dev/null \
+        && echo "✓ ~/.agents updated" >&2 \
+        || echo "⚠️  ~/.agents pull failed (conflicts?) — continuing" >&2
     fi
   fi
 

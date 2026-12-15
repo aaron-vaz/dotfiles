@@ -18,9 +18,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | changing `install`, `bin/up` or `bin/dot`, or running the installer | [docs/agents/install.md](docs/agents/install.md) |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
-| changing `kb/` scripts or KB hooks | [kb/README.md](kb/README.md) |
-| filing a KB entry, KB folder layout | [kb/AGENTS.md](kb/AGENTS.md) |
-| running or changing agent evals | [kb/evals/README.md](kb/evals/README.md) |
+| agent config, KB, hooks, evals | the agent-home repo (`~/.agents`), not this repo: read its `AGENTS.md` |
 
 ## Always
 
@@ -34,13 +32,12 @@ install            # entry point: picks modules, runs <module>/install.sh, then 
 bin/               # on PATH; bin/up updates everything, bin/dot runs install
 functions/         # zsh functions and completions, autoloaded
 <module>/          # one per tool, e.g. gh/, pyenv/, zsh/
-claude/.claude/    # Aaron's global Claude Code config, symlinked to ~/.claude
-opencode/          # OpenCode config, symlinked to ~/.config/opencode
-kb/                # shared agent knowledge base, symlinked to ~/.agents/kb
+agent-home/        # clones the agent-home repo to ~/.agents and runs its installer
+claude/, opencode/ # shell glue only (cc, oc launchers, aliases); the config is in agent-home
 docs/agents/       # the topic docs above
 ```
 
-`claude/.claude/` and `opencode/.opencode/` hold Aaron's **global** agent instructions for every repo, not instructions for this one: their `AGENTS.md`/`CLAUDE.md` may load when you touch files there, and do not apply to work here. Editing them changes how every agent session on his machines behaves, so only touch them when asked to.
+Aaron's **global** agent instructions, hooks, skills and KB live in the agent-home repo at `~/.agents`, not here. Editing them changes how every agent session on his machines behaves, so only touch them when asked to.
 
 ## Commits
 
