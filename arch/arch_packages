@@ -12,5 +12,6 @@ openssh
 openssl
 rustup
 tmux
+zed
 zoxide
 zsh
