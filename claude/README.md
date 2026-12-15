@@ -5,7 +5,7 @@ Shell glue for Claude Code. The config itself (instructions, hooks, agents, rule
 ## Files
 
 - `functions.zsh` — `cc` launcher function (tmux session management), `mcc` throwaway-session launcher (`cc --scratch`)
-- `update.sh` — `claude update` on `bin/up`
+- `update.sh` — `claude update` on `bin/up`, skipped when claude comes from the `claude-code` package (Omarchy): the system update covers it
 
 ## `cc` Launcher
 

@@ -1,9 +1,12 @@
 # Claude Code shell functions — sourced by dotfiles zshrc glob
 
 # _cc_update_claude — bring the claude binary up to date before a session
-# starts. Shared by cc and mcc. Never blocks launch on failure.
+# starts. Shared by cc and mcc. Never blocks launch on failure. Skipped when
+# claude comes from a system package (Omarchy ships claude-code), which only the
+# system updater can update.
 _cc_update_claude() {
   command -v claude >/dev/null 2>&1 || return 0
+  (( $+commands[pacman] )) && pacman -Q claude-code >/dev/null 2>&1 && return 0
   echo "🔄 claude: checking for updates..." >&2
   claude update >&2 2>&1 || echo "⚠️  claude update failed — continuing" >&2
 }
