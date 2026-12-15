@@ -26,11 +26,16 @@ Agents should never rely on prompts. Anything that would ask has a flag or an en
 ./install -y                              # everything
 GIT_AUTHOR_NAME=… GIT_AUTHOR_EMAIL=… ./install --only git   # git asks for these otherwise
 DOTFILES_CHSH=no ./install --only zsh --no-update   # print the chsh command: chsh asks for a password
+DOTFILES_DOCKER=no ./install -y --no-update   # skip the docker module (daemon and group setup)
 ```
 
 Choosing modules by flag, or running without a terminal on stdin, never opens
 the fzf picker. `--only`/`--skip` reject unknown module names. `bin/up` runs
 after the install unless `--no-update` is given, so pass `--no-update` unless a full machine upgrade is wanted.
+
+## Module order
+
+Modules run in alphabetical order, so `arch` (pacman) runs before `docker`: the docker package and its group exist when `docker/install.sh` enables the daemon and adds the user to the group. The docker module needs sudo and a running systemd, and only warns when a step fails.
 
 ## Changing `install`
 
