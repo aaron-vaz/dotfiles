@@ -14,6 +14,9 @@ then
     echo "\033[00;32m──›\033[0m updating agent-home"
     if git -C "$agent_home" pull --ff-only
     then
+      # Omarchy may have relinked the harnesses or added skills since
+      . "$DOTFILES/agent-home/omarchy-links.sh"
+      agent_home_omarchy_links
       bash "$agent_home/install.sh" || echo "agent-home install failed"
     else
       echo "agent-home not updated"
@@ -31,5 +34,9 @@ then
       fi
     fi
   fi
+  echo
+elif [ -d "$agent_home" ]
+then
+  echo "\033[1;31m──›\033[0m ~/.agents is not a git clone, skipping: run ./install --only agent-home --no-update to replace it with agent-home"
   echo
 fi

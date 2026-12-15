@@ -14,6 +14,17 @@
   so new links and the leak-check hook appear (a failure only warns), then
   fast-forwards the private KB clone at `~/.agents/kb/private` if one exists. A dirty
   tree is skipped with a message, each clone on its own, and a failed pull only warns.
+- `~/.agents` that is a plain directory (Omarchy makes one for its `AGENTS.md`
+  and skill links) is left alone by `bin/up`. `agent-home/install.sh` asks
+  before moving it to `~/.agents.pre-agent-home-<timestamp>` and cloning in its
+  place (`DOTFILES_AGENT_HOME_REPLACE=yes|no` answers), and carries Omarchy's
+  skill links into the clone. On every install and update,
+  `agent-home/omarchy-links.sh` adds untracked skill links to the clone's
+  `.git/info/exclude` and points harness links that Omarchy aimed at
+  `~/.agents/AGENTS.md` (agent-home's contributor guide) at agent-home's own
+  files: Claude at `adapters/claude/CLAUDE.md`, opencode at
+  `adapters/opencode/AGENTS.md`, the rest at `global/AGENTS.md`. Omarchy puts
+  them back when an AI CLI is installed, so the next `up` fixes them again.
 
 ## Flags
 
@@ -27,6 +38,7 @@ Agents should never rely on prompts. Anything that would ask has a flag or an en
 GIT_AUTHOR_NAME=… GIT_AUTHOR_EMAIL=… ./install --only git   # git asks for these otherwise
 DOTFILES_CHSH=no ./install --only zsh --no-update   # print the chsh command: chsh asks for a password
 DOTFILES_DOCKER=no ./install -y --no-update   # skip the docker module (daemon and group setup)
+DOTFILES_AGENT_HOME_REPLACE=yes ./install --only agent-home --no-update   # replace a plain ~/.agents with the agent-home clone
 ```
 
 Choosing modules by flag, or running without a terminal on stdin, never opens
