@@ -1,0 +1,11 @@
+# ~/.ssh/config, linked from the dotfiles ssh module.
+# Hosts and settings for one machine go in ~/.ssh/config.local (not tracked).
+# ssh uses the first value it finds for each option, so config.local wins.
+Include ~/.ssh/config.local
+
+Host github.com
+    User git
+    # Post-quantum key exchange only (ML-KEM / NTRU Prime hybrids). ssh/install.sh
+    # writes this file only on clients that know these algorithms, because ssh
+    # refuses a config naming one it does not know, even in an unused block.
+    Include ~/.ssh/kex-pq.conf
