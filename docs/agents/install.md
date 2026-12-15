@@ -10,6 +10,10 @@
   system package upgrades with `sudo`. When the pull brings in new commits it
   stops right after, without updating anything. See AGENTS.md: never run it
   unless asked.
+- For agent-home, `bin/up` fast-forwards `~/.agents`, then runs its `install.sh`
+  so new links and the leak-check hook appear (a failure only warns), then
+  fast-forwards the private KB clone at `~/.agents/kb/private` if one exists. A dirty
+  tree is skipped with a message, each clone on its own, and a failed pull only warns.
 
 ## Flags
 
