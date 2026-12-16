@@ -4,8 +4,7 @@ Personal Hyprland settings for Omarchy (Linux only), as drop-in Lua files in `hy
 
 ## Add a setting
 
-1. Drop a `.lua` file in `omarchy/hypr/`, one file per setting. Use `o.rebind` for a key that Omarchy already binds.
-2. Run `hyprctl reload && hyprctl configerrors`; the errors list must be empty. The link makes the file live at once, so no reinstall is needed.
+Follow [Add an Omarchy setting](../docs/agents/runbooks.md) in the runbooks.
 
 ## Rules
 

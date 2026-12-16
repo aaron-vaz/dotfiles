@@ -127,6 +127,26 @@ Rules for what `install.sh`, `update.sh` and the zsh files must do are in [modul
 
 Pitfall: `homebrew` always runs first and the rest run alphabetically. A module that needs another one's output must sort after it (see "Module order" in [install.md](install.md)). A directory with only `update.sh` is updated by `up` but is not listed by `./install --list`.
 
+## Add an Omarchy setting
+
+1. Read Omarchy's defaults in `/usr/share/omarchy/default/hypr/` first. Never edit them.
+2. Put one `.lua` file per setting in `omarchy/hypr/`. Use `o.rebind` for a key that Omarchy already binds. The link makes the file live at once, so no reinstall is needed.
+3. Validate. `hyprctl reload` prints `ok`, and `hyprctl configerrors` must print nothing:
+
+   ```sh
+   hyprctl reload && hyprctl configerrors
+   ```
+
+4. Commit as `feat(omarchy): ...`, staging only that file.
+
+On a new machine, or after `omarchy refresh hyprland` drops the loader, run:
+
+```sh
+./install --only omarchy --no-update
+```
+
+Pitfall: machine-specific values (monitor connector names, per-host settings) stay out of the repo, which is public. Keep them in `~/.config/hypr/` or an extension.
+
 ## Set up a new machine
 
 1. Install `git`. On a fresh machine there is no SSH key, so clone over https, anywhere you like. `.zshrc` finds the repo through its own symlink; the fallback is `~/Code/shell/dotfiles`:
