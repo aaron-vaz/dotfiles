@@ -14,13 +14,22 @@ if [[ -d $AGENT_HOME/kb ]]; then
   [[ -d $AGENT_HOME/kb/private ]] && export KB_PRIVATE=${KB_PRIVATE:-$AGENT_HOME/kb/private}
 fi
 
-# hash -d takes the path as is: only for dirs that exist
-_places_hash() {
-  [[ -d $2 ]] && hash -d $1=$2
-}
-_places_hash dot $DOTFILES
-_places_hash ah $AGENT_HOME
-_places_hash kb $KB
-_places_hash kbp $KB_PRIVATE
-_places_hash code $PROJECTS
-unfunction _places_hash
+# The one table of places: name, path, description. system/completion.zsh offers
+# the described names after "~<TAB>", from _places_described.
+_places_table=(
+  dot  "$DOTFILES"    'dotfiles repo'
+  ah   "$AGENT_HOME"  'agent-home clone'
+  kb   "$KB"          'knowledge base'
+  kbp  "$KB_PRIVATE"  'private knowledge base'
+  code "$PROJECTS"    "projects (${PROJECTS/#$HOME/~})"
+)
+
+# hash -d takes the path as is: only for dirs that exist; only those are described
+typeset -gA _places_described
+_places_described=()
+for _places_name _places_dir _places_desc in "${_places_table[@]}"; do
+  [[ -d $_places_dir ]] || continue
+  hash -d $_places_name=$_places_dir
+  _places_described[$_places_name]=$_places_desc
+done
+unset _places_table _places_name _places_dir _places_desc
