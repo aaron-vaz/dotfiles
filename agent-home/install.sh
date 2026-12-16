@@ -120,7 +120,8 @@ fi
 install_at "$target"
 
 # Omarchy may have pointed harness links at its own ~/.agents/AGENTS.md: fix them before
-# the installer links the harnesses
+# the installer links the harnesses. Links into an old clone move here only when this clone
+# already owns the install
 . "$DOTFILES/agent-home/omarchy-links.sh"
 agent_home_omarchy_links "$target"
 
@@ -132,3 +133,7 @@ then
 else
   "$target/install.sh"
 fi
+
+# the installer succeeded, so this clone owns the install now: after --adopt, move the links
+# still left in an old clone
+agent_home_omarchy_links "$target"

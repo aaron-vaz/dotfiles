@@ -8,6 +8,9 @@
 
 set -u
 
+# the caller's config dir and clone would lead the scripts under test to the real harness links
+unset XDG_CONFIG_HOME AGENT_HOME
+
 module=$(cd "$(dirname "$0")" && pwd -P)
 
 tmp=$(cd "$(mktemp -d)" && pwd -P)
@@ -71,6 +74,7 @@ cat > "$seed/install.sh" << 'EOF'
 root=$(cd "$(dirname "$0")" && pwd -P)
 echo "$root" >> "$INSTALL_LOG"
 echo "[$*]" >> "$ARGS_LOG"
+[ -z "${FAIL_ADOPT:-}" ] || [ "$*" != --adopt ] || exit 1
 mkdir -p "$HOME/.config/agent-home"
 echo "$root" > "$HOME/.config/agent-home/root"
 EOF
@@ -362,6 +366,82 @@ publish omarchy-update
 run_update sh
 check "omarchy update: status" "$status" 0
 omarchy_checks "omarchy update"
+
+# links left in an old clone move to the current one, in every shell that sources update.sh; the same
+# path outside a clone, another path inside one and links already current stay
+for shell in sh bash dash zsh
+do
+  command -v "$shell" > /dev/null || continue
+  fresh
+  run_install
+  old=$tmp/oldclone
+  mkdir -p "$old/.git" "$old/kb" "$tmp/notclone/global" "$home/.claude" "$home/.config/opencode" "$home/.codex" \
+    "$home/.pi/agent" "$home/.gemini/config"
+  touch "$old/kb/search-kb.sh"
+  ln -s "$old/adapters/claude/CLAUDE.md" "$home/.claude/CLAUDE.md"
+  ln -s "$old/global/AGENTS.md" "$home/.codex/AGENTS.md"
+  ln -s "$old/global/AGENTS.md" "$home/.config/opencode/AGENTS.md"
+  ln -s "$tmp/notclone/global/AGENTS.md" "$home/.config/AGENTS.md"
+  ln -s "$sibling/global/AGENTS.md" "$home/.pi/agent/AGENTS.md"
+  publish "old-clone-$shell"
+  run_update "$shell"
+  check "old clone ($shell): status" "$status" 0
+  check "old clone ($shell): Claude link relinked" "$(readlink "$home/.claude/CLAUDE.md")" "$sibling/adapters/claude/CLAUDE.md"
+  check "old clone ($shell): codex link relinked" "$(readlink "$home/.codex/AGENTS.md")" "$sibling/global/AGENTS.md"
+  has "old clone ($shell): says why" "$output" "relinked $home/.codex/AGENTS.md -> $sibling/global/AGENTS.md (it pointed at $old, another agent-home clone)"
+  check "old clone ($shell): another harness's path untouched" "$(readlink "$home/.config/opencode/AGENTS.md")" "$old/global/AGENTS.md"
+  check "old clone ($shell): non-clone link untouched" "$(readlink "$home/.config/AGENTS.md")" "$tmp/notclone/global/AGENTS.md"
+  check "old clone ($shell): current link stays" "$(readlink "$home/.pi/agent/AGENTS.md")" "$sibling/global/AGENTS.md"
+  lacks "old clone ($shell): current link not rewritten" "$output" "linked $home/.pi/agent/AGENTS.md"
+  rm -rf "$old" "$tmp/notclone"
+done
+
+# DOTFILES through a symlinked directory, links at the clone's physical path: nothing moves
+fresh
+run_install
+mkdir -p "$home/.codex"
+ln -s "$sibling/global/AGENTS.md" "$home/.codex/AGENTS.md"
+ln -s "$work" "$tmp/worklink"
+for run in first second
+do
+  run_install DOTFILES="$tmp/worklink/dotfiles"
+  check "symlinked dotfiles, $run run: status" "$status" 0
+  check "symlinked dotfiles, $run run: link unchanged" "$(readlink "$home/.codex/AGENTS.md")" "$sibling/global/AGENTS.md"
+  lacks "symlinked dotfiles, $run run: no old clone message" "$output" "another agent-home clone"
+done
+rm "$tmp/worklink"
+
+# a machine whose alias names an old clone, with a harness link into it
+old_owner() {
+  fresh
+  git clone -q "$upstream" "$sibling"
+  git clone -q "$upstream" "$tmp/old/agent-home"
+  mkdir -p "$home/.config/agent-home" "$home/.codex"
+  echo "$tmp/old/agent-home" > "$home/.config/agent-home/root"
+  ln -s "$tmp/old/agent-home/global/AGENTS.md" "$home/.codex/AGENTS.md"
+}
+
+# the old clone owns the install: its links stay
+old_owner
+output=$(HOME="$home" DOTFILES="$dotfiles" sh -c '. "$DOTFILES/agent-home/resolve.sh"; . "$DOTFILES/agent-home/omarchy-links.sh"; agent_home_omarchy_links "$1"' sh "$sibling" < /dev/null 2>&1)
+check "old owner: link untouched" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/agent-home/global/AGENTS.md"
+lacks "old owner: no old clone message" "$output" "another agent-home clone"
+rm -rf "$tmp/old"
+
+# a failed --adopt leaves the links with the old clone
+old_owner
+run_install FAIL_ADOPT=1
+check "failed adopt: fails" "$([ "$status" -ne 0 ] && echo yes)" yes
+check "failed adopt: link untouched" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/agent-home/global/AGENTS.md"
+rm -rf "$tmp/old"
+
+# a successful --adopt moves them in the same run
+old_owner
+run_install
+check "adopt: status" "$status" 0
+check "adopt: --adopt" "$(install_args)" "[--adopt]"
+check "adopt: link moved to the new clone" "$(readlink "$home/.codex/AGENTS.md")" "$sibling/global/AGENTS.md"
+rm -rf "$tmp/old"
 
 # the resolver, in every shell that sources it: the alias when it names a clone, else the sibling
 fresh

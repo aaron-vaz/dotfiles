@@ -20,9 +20,13 @@
   Omarchy aimed at its own `~/.agents/AGENTS.md` at agent-home's files in the clone: Claude at
   `adapters/claude/CLAUDE.md`, opencode at `adapters/opencode/AGENTS.md`, the rest at
   `global/AGENTS.md`. Omarchy puts them back when an AI CLI is installed, so the next `up` fixes
-  them again. It also adds untracked skill links in the clone's `skills/` to the clone's
-  `.git/info/exclude`. It does nothing when no link points at `~/.agents/AGENTS.md`, so it is
-  harmless off Omarchy.
+  them again. When the clone owns the install (the alias file `~/.config/agent-home/root` names
+  it), it also points a harness link into another agent-home clone (one the machine
+  moved away from, such as `<old>/global/AGENTS.md`) at the same file in the clone. A link to
+  that path under a directory that is not an agent-home clone stays. Clones are compared by
+  physical path. The module runs this before agent-home's installer and again after it succeeds,
+  so an `--adopt` run moves old-clone links, and a failed one leaves them. It also adds untracked skill
+  links in the clone's `skills/` to the clone's `.git/info/exclude`.
 
 ## Where agent-home is cloned
 
