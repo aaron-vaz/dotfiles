@@ -54,15 +54,21 @@ cc() {
 
   _cc_update_claude
 
-  # ---- ~/.agents git pull (non-blocking, only if updates available) -------
-  if git -C "$HOME/.agents" fetch --quiet 2>/dev/null; then
+  # ---- agent-home git pull (non-blocking, only if updates available) ------
+  # the clone the alias file names, else the one next to the dotfiles checkout (agent-home/resolve.sh)
+  local agent_home=""
+  if [[ -r "$DOTFILES/agent-home/resolve.sh" ]]; then
+    source "$DOTFILES/agent-home/resolve.sh"
+    agent_home=$(agent_home_resolve)
+  fi
+  if [[ -n "$agent_home" ]] && git -C "$agent_home" fetch --quiet 2>/dev/null; then
     local behind
-    behind=$(git -C "$HOME/.agents" rev-list HEAD..@{u} --count 2>/dev/null)
+    behind=$(git -C "$agent_home" rev-list HEAD..@{u} --count 2>/dev/null)
     if [[ "${behind:-0}" -gt 0 ]]; then
-      echo "🔄 ~/.agents: $behind update(s) available — pulling..." >&2
-      git -C "$HOME/.agents" pull --ff-only --quiet 2>/dev/null \
-        && echo "✓ ~/.agents updated" >&2 \
-        || echo "⚠️  ~/.agents pull failed (conflicts?) — continuing" >&2
+      echo "🔄 $agent_home: $behind update(s) available — pulling..." >&2
+      git -C "$agent_home" pull --ff-only --quiet 2>/dev/null \
+        && echo "✓ $agent_home updated" >&2 \
+        || echo "⚠️  $agent_home pull failed (conflicts?) — continuing" >&2
     fi
   fi
 

@@ -1,21 +1,22 @@
 #!/bin/sh
 #
-# Keeps an agent-home clone at ~/.agents working beside Omarchy. Sourced by
-# agent-home/install.sh and agent-home/update.sh; not a module file.
+# Keeps an agent-home clone working beside Omarchy. Sourced by agent-home/install.sh and
+# agent-home/update.sh; not a module file. Usage: agent_home_omarchy_links <clone>
 #
-# Omarchy treats ~/.agents as its own: it links its skills into ~/.agents/skills
-# and links every harness's global instructions to ~/.agents/AGENTS.md
-# (omarchy-agent-instructions, run again whenever an AI CLI is installed). In a
-# clone that file is agent-home's contributor guide, so:
-#   - skill links that point outside the clone and that git does not track are
-#     added to the clone's .git/info/exclude (local, never committed)
-#   - a harness link to ~/.agents/AGENTS.md is pointed at agent-home's file for
-#     that harness. When Omarchy has put its link back, it kept ours as .bak:
-#     that .bak is removed when it is a link to the same file.
-# Real files are never touched. Does nothing without a git clone at ~/.agents.
+# Omarchy treats ~/.agents as its own directory (agent-home is never cloned there): it links
+# every harness's global instructions to its own ~/.agents/AGENTS.md
+# (omarchy-agent-instructions, run again whenever an AI CLI is installed). That file is not
+# agent-home's, so:
+#   - a harness link to ~/.agents/AGENTS.md is pointed at agent-home's file for that harness,
+#     in the clone. When Omarchy has put its link back, it kept ours as .bak: that .bak is
+#     removed when it is a link to the same file.
+#   - skill links in the clone's skills directory that point outside the clone and that git
+#     does not track (a skill added through a harness's skills link, which leads into the
+#     clone) are added to the clone's .git/info/exclude (local, never committed)
+# Real files are never touched. Does nothing without a git clone at <clone>.
 
 agent_home_omarchy_links () {
-  _ah="$HOME/.agents"
+  _ah="$1"
   [ -e "$_ah/.git" ] || return 0
 
   _ah_exclude="$_ah/.git/info/exclude"
@@ -43,9 +44,9 @@ agent_home_omarchy_links () {
     _ah_dst="${_ah_pair%%|*}"
     _ah_src="$_ah/${_ah_pair#*|}"
     [ -f "$_ah_src" ] || continue
-    [ -L "$_ah_dst" ] && [ "$(readlink "$_ah_dst")" = "$_ah/AGENTS.md" ] || continue
+    [ -L "$_ah_dst" ] && [ "$(readlink "$_ah_dst")" = "$HOME/.agents/AGENTS.md" ] || continue
     ln -sfn "$_ah_src" "$_ah_dst"
-    echo "  linked $_ah_dst -> $_ah_src (it pointed at agent-home's contributor guide)"
+    echo "  linked $_ah_dst -> $_ah_src (it pointed at Omarchy's $HOME/.agents/AGENTS.md)"
     if [ -L "$_ah_dst.bak" ] && [ "$(readlink "$_ah_dst.bak")" = "$_ah_src" ]
     then
       rm "$_ah_dst.bak"

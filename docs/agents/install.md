@@ -10,21 +10,31 @@
   system package upgrades with `sudo`. When the pull brings in new commits it
   stops right after, without updating anything. See AGENTS.md: never run it
   unless asked.
-- For agent-home, `bin/up` fast-forwards `~/.agents`, then runs its `install.sh`
+- For agent-home, `bin/up` fast-forwards the clone (the one `~/.config/agent-home/root` names, else the one next to this repo; `agent-home/resolve.sh` finds it, never `~/.agents`), then runs its `install.sh`
   so new links and the leak-check hook appear (a failure only warns), then
-  fast-forwards the private KB clone at `~/.agents/kb/private` if one exists. A dirty
+  fast-forwards the private KB clone at `<clone>/kb/private` if one exists. A dirty
   tree is skipped with a message, each clone on its own, and a failed pull only warns.
-- `~/.agents` that is a plain directory (Omarchy makes one for its `AGENTS.md`
-  and skill links) is left alone by `bin/up`. `agent-home/install.sh` asks
-  before moving it to `~/.agents.pre-agent-home-<timestamp>` and cloning in its
-  place (`DOTFILES_AGENT_HOME_REPLACE=yes|no` answers), and carries Omarchy's
-  skill links into the clone. On every install and update,
-  `agent-home/omarchy-links.sh` adds untracked skill links to the clone's
-  `.git/info/exclude` and points harness links that Omarchy aimed at
-  `~/.agents/AGENTS.md` (agent-home's contributor guide) at agent-home's own
-  files: Claude at `adapters/claude/CLAUDE.md`, opencode at
-  `adapters/opencode/AGENTS.md`, the rest at `global/AGENTS.md`. Omarchy puts
-  them back when an AI CLI is installed, so the next `up` fixes them again.
+- `~/.agents` is not agent-home's: Omarchy makes one for its `AGENTS.md` and skill links, a work
+  laptop has its own files in it. The module and `bin/up` never write there.
+  On every install and update, `agent-home/omarchy-links.sh <clone>` points harness links that
+  Omarchy aimed at its own `~/.agents/AGENTS.md` at agent-home's files in the clone: Claude at
+  `adapters/claude/CLAUDE.md`, opencode at `adapters/opencode/AGENTS.md`, the rest at
+  `global/AGENTS.md`. Omarchy puts them back when an AI CLI is installed, so the next `up` fixes
+  them again. It also adds untracked skill links in the clone's `skills/` to the clone's
+  `.git/info/exclude`. It does nothing when no link points at `~/.agents/AGENTS.md`, so it is
+  harmless off Omarchy.
+
+## Where agent-home is cloned
+
+One rule on every machine, no exceptions: `agent-home/install.sh` clones agent-home to `agent-home` in the parent of the dotfiles checkout (`~/Code/shell/agent-home` for `~/Code/shell/dotfiles`), never to `~/.agents`. `~/.agents` is left alone, whatever it holds.
+
+- `AGENT_HOME_DIR` names another place: an absolute path outside the dotfiles repo, else the module fails with a message.
+- An existing clone there is fast-forwarded. A path that exists but is not an agent-home clone (no `.git` or no `kb/search-kb.sh`) is never touched: a warning, exit 0.
+- A clone goes to `<path>.new-<timestamp>` first and is renamed, so a failed clone leaves nothing behind.
+- Migration is automatic. When the install still comes from another clone (the alias file `~/.config/agent-home/root` names one, or `~/.agents` is an agent-home clone), the module runs `<clone>/install.sh --adopt`: it relinks `~/.claude`, registers the plugin, moves the private KB store, and writes the alias file and the `~/.config/agent-home/home` symlink. It prints one line, `migrated from <old> to <clone>`. The old clone is never deleted: remove it yourself after you check it. A second run finds the alias naming the clone and runs a plain install.
+- A `~/.agents` in the old dotfiles layout (`kb/search-kb.sh`, no `.git`) is not migrated by this module: use agent-home's `cutover.sh` (its runbook "Move an existing ~/.agents install to the new location").
+- The module always runs `<clone>/install.sh`, which writes the alias file. `update.sh` and the `cc` launcher read that file through `agent_home_resolve` (`agent-home/resolve.sh`) and fall back to the clone next to the dotfiles checkout when it is absent or does not name a clone.
+- There is no prompt and no variable to pick another layout.
 
 ## Flags
 
@@ -38,7 +48,7 @@ Agents should never rely on prompts. Anything that would ask has a flag or an en
 GIT_AUTHOR_NAME=… GIT_AUTHOR_EMAIL=… ./install --only git   # git asks for these otherwise
 DOTFILES_CHSH=no ./install --only zsh --no-update   # print the chsh command: chsh asks for a password
 DOTFILES_DOCKER=no ./install -y --no-update   # skip the docker module (daemon and group setup)
-DOTFILES_AGENT_HOME_REPLACE=yes ./install --only agent-home --no-update   # replace a plain ~/.agents with the agent-home clone
+AGENT_HOME_DIR=$HOME/src/agent-home ./install --only agent-home --no-update   # clone at an absolute path outside this repo
 ```
 
 Choosing modules by flag, or running without a terminal on stdin, never opens

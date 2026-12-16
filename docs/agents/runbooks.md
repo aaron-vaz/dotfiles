@@ -64,6 +64,35 @@ Pitfalls: one name that is not in an official repo makes `pacman -S` fail for th
 
 Pitfalls: with no `DOTFILES_CASKS` and no terminal, `homebrew/install.sh` skips the apps and writes no `~/.Brewfile`. A name not in `Brewfile.apps` is rejected with `unknown cask`. Do not run this on Linux: the apps part runs only on macOS.
 
+## Install agent-home on a new machine
+
+The same on every machine (Mac, Omarchy, work laptop): agent-home goes next to the dotfiles checkout and `~/.agents` is never touched. Never run `bin/up`. Background: [install.md](install.md), "Where agent-home is cloned".
+
+1. Optional proof that `~/.agents` stays untouched: `ls -lA ~/.agents > /tmp/agents.before` (skip when it does not exist).
+2. Install the module:
+
+   ```sh
+   ./install --only agent-home --no-update
+   ```
+
+   A path of your own instead: `AGENT_HOME_DIR=/abs/path ./install --only agent-home --no-update` (absolute, outside this repo).
+3. Verify: the output says `cloning agent-home to <parent of dotfiles>/agent-home` (or `updating agent-home at`) and ends with `agent-home installed`. `cat ~/.config/agent-home/root` prints that clone. `ls -lA ~/.agents | diff - /tmp/agents.before` prints nothing.
+4. Updates: `up` fast-forwards the clone the alias file names. By hand: `git -C "$(head -n 1 ~/.config/agent-home/root)" pull --ff-only`.
+5. Test the logic, not the machine: `bash agent-home/test-install.sh`.
+
+Pitfalls: a plain directory already at the clone path is left alone with a warning: move it or set `AGENT_HOME_DIR`. A machine whose install still comes from `~/.agents` is migrated by the same command: see the next runbook.
+
+## Migrate a machine from ~/.agents
+
+For a machine whose agent-home install comes from a clone at `~/.agents` (the old default), or from any clone that is not the one next to dotfiles. Never run `bin/up`.
+
+1. Run the same command as a new machine: `./install --only agent-home --no-update`. The module sees the previous root (the alias file, else a clone at `~/.agents`) and runs `<clone>/install.sh --adopt` on the new clone.
+2. Verify: the output has `migrated from <old> to <clone>` and ends with `agent-home installed`. `cat ~/.config/agent-home/root` and `readlink ~/.config/agent-home/home` print the new clone. `readlink ~/.claude/CLAUDE.md` points into it. The private KB store (`kb/private`) is now in the new clone.
+3. A second `./install --only agent-home --no-update` runs a plain install and prints no `migrated` line.
+4. The old clone is untouched and unused. Delete it yourself after you check it holds nothing you need; the installer never does.
+
+Pitfalls: a `~/.agents` in the old dotfiles layout (the KB inside it, no `.git`) is not migrated by the module: follow agent-home's runbook "Move an existing ~/.agents install to the new location" (`cutover.sh`).
+
 ## Add a module
 
 Rules for what `install.sh`, `update.sh` and the zsh files must do are in [modules.md](modules.md). The steps:
