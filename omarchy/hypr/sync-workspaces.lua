@@ -8,6 +8,9 @@
 local sync = {}
 o.sync_workspaces = sync
 
+-- The unwrapped focus, so syncing the other monitors does not call the wrapper below.
+local base_focus = o.workspaces.focus
+
 -- Same pattern as monitor-workspaces.lua: the keybindings menu replays a
 -- function bind through `hyprctl dispatch '<expression>'`.
 local function action(fn, expression)
@@ -26,9 +29,9 @@ local function sync_to_slot(slot, origin)
   end
 
   for _, name in ipairs(others) do
-    o.workspaces.focus(slot, name)()
+    base_focus(slot, name)()
   end
-  o.workspaces.focus(slot, origin.name)()
+  base_focus(slot, origin.name)()
 end
 
 function sync.focus(slot)
@@ -53,6 +56,20 @@ function sync.move_window(slot)
 
     sync_to_slot(slot, origin)
   end, "o.sync_workspaces.move_window(" .. slot .. ")")
+end
+
+-- A click on a workspace number in the bar calls o.workspaces.focus(slot, monitor),
+-- so wrap it to sync every monitor. monitor-workspaces.lua resets o.workspaces on
+-- every reload and this file loads after it, so the wrap is applied again each time.
+function o.workspaces.focus(slot, monitor_name)
+  return action(function()
+    local origin = monitor_name and hl.get_monitor(monitor_name) or hl.get_active_monitor()
+    if not origin then
+      return
+    end
+
+    sync_to_slot(slot, origin)
+  end, "o.workspaces.focus(" .. slot .. (monitor_name and (", " .. string.format("%q", monitor_name)) or "") .. ")")
 end
 
 -- `relative` is Hyprland's workspace selector, "m+1" or "m-1".
