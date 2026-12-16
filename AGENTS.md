@@ -17,6 +17,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | anything touching `~/.dotfiles.d`, or how `install`, `bin/up` and `.zshrc` find and load modules | [docs/agents/extensions.md](docs/agents/extensions.md) |
 | changing `install`, `bin/up` or `bin/dot`, or running the installer | [docs/agents/install.md](docs/agents/install.md) |
 | a repeatable task: add a package, a Mac app, a module, a new machine | [docs/agents/runbooks.md](docs/agents/runbooks.md) |
+| changing Omarchy Hyprland settings (`omarchy/`) | [omarchy/AGENTS.md](omarchy/AGENTS.md) |
 | changing `arch/` or `docker/` | [arch/AGENTS.md](arch/AGENTS.md), [docker/AGENTS.md](docker/AGENTS.md) |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
