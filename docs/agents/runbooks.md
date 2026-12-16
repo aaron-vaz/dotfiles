@@ -69,16 +69,24 @@ Pitfalls: with no `DOTFILES_CASKS` and no terminal, `homebrew/install.sh` skips 
 The same on every machine (Mac, Omarchy, work laptop): agent-home goes next to the dotfiles checkout and `~/.agents` is never touched. Never run `bin/up`. Background: [install.md](install.md), "Where agent-home is cloned".
 
 1. Optional proof that `~/.agents` stays untouched: `ls -lA ~/.agents > /tmp/agents.before` (skip when it does not exist).
-2. Install the module:
+2. Name the private KB store. The installer reads its git URL from this file and, without it, skips the private store with a warning. agent-home's `docs/runbooks.md`, "Set up a new machine" (the repo sits next to this one), covers the rest:
+
+   ```sh
+   mkdir -p ~/.config/agent-home
+   echo '<private-store-git-url>' > ~/.config/agent-home/private-url
+   ```
+
+3. Trust each git server in use (agent-home's and the private store's): run `ssh -T git@<git-host>` once in a terminal, and compare the host key fingerprint with `ssh-keygen -F <git-host> -l` on a machine that already connects before you answer `yes`. The installer may have no terminal for the prompt, and an unknown host fails with `Host key verification failed`.
+4. Install the module:
 
    ```sh
    ./install --only agent-home --no-update
    ```
 
    A path of your own instead: `AGENT_HOME_DIR=/abs/path ./install --only agent-home --no-update` (absolute, outside this repo).
-3. Verify: the output says `cloning agent-home to <parent of dotfiles>/agent-home` (or `updating agent-home at`) and ends with `agent-home installed`. `cat ~/.config/agent-home/root` prints that clone. `ls -lA ~/.agents | diff - /tmp/agents.before` prints nothing.
-4. Updates: `up` fast-forwards the clone the alias file names. By hand: `git -C "$(head -n 1 ~/.config/agent-home/root)" pull --ff-only`.
-5. Test the logic, not the machine: `bash agent-home/test-install.sh`.
+5. Verify: the output says `cloning agent-home to <parent of dotfiles>/agent-home` (or `updating agent-home at`) and ends with `agent-home installed`. `cat ~/.config/agent-home/root` prints that clone. `ls -lA ~/.agents | diff - /tmp/agents.before` prints nothing.
+6. Updates: `up` fast-forwards the clone the alias file names. By hand: `git -C "$(head -n 1 ~/.config/agent-home/root)" pull --ff-only`.
+7. Test the logic, not the machine: `bash agent-home/test-install.sh`.
 
 Pitfalls: a plain directory already at the clone path is left alone with a warning: move it or set `AGENT_HOME_DIR`. A machine whose install still comes from `~/.agents` is migrated by the same command: see the next runbook.
 
