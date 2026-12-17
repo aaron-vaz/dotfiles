@@ -12,7 +12,7 @@ _cc_update_claude() {
 }
 
 # Launches go through claude-with-secrets (reads MCP secrets from the Keychain
-# inside the tmux pane, then execs claude); see adapters/claude/README.md in agent-home.
+# inside the tmux pane, then execs claude); see adapters/claude/README.md in the mnemosyne repo.
 
 # _cc_env_prefix — forward CC_MAIN_EDITS (delegation-hook escape hatch) into the
 # claude process. tmux gives new sessions the server's environment, not this
@@ -54,23 +54,37 @@ cc() {
 
   _cc_update_claude
 
-  # ---- agent-home git pull (non-blocking, only if updates available) ------
-  # the clone the alias file names, else the one next to the dotfiles checkout (agent-home/resolve.sh)
-  local agent_home=""
-  if [[ -r "$DOTFILES/agent-home/resolve.sh" ]]; then
-    source "$DOTFILES/agent-home/resolve.sh"
-    agent_home=$(agent_home_resolve)
+  # ---- mnemosyne git pull (non-blocking, only if updates available) -------
+  # the clone the alias file names, else the one next to the dotfiles checkout (mnemosyne/resolve.sh)
+  local mnemosyne_clone=""
+  if [[ -r "$DOTFILES/mnemosyne/resolve.sh" ]]; then
+    source "$DOTFILES/mnemosyne/resolve.sh"
+    mnemosyne_clone=$(mnemosyne_resolve)
   fi
-  if [[ -n "$agent_home" ]] && git -C "$agent_home" fetch --quiet 2>/dev/null; then
-    local behind
-    behind=$(git -C "$agent_home" rev-list HEAD..@{u} --count 2>/dev/null)
+  if [[ -n "$mnemosyne_clone" ]] && git -C "$mnemosyne_clone" fetch --quiet 2>/dev/null; then
+    local behind head_before
+    behind=$(git -C "$mnemosyne_clone" rev-list HEAD..@{u} --count 2>/dev/null)
     if [[ "${behind:-0}" -gt 0 ]]; then
-      echo "🔄 $agent_home: $behind update(s) available — pulling..." >&2
-      git -C "$agent_home" pull --ff-only --quiet 2>/dev/null \
-        && echo "✓ $agent_home updated" >&2 \
-        || echo "⚠️  $agent_home pull failed (conflicts?) — continuing" >&2
+      head_before=$(git -C "$mnemosyne_clone" rev-parse HEAD 2>/dev/null)
+      echo "🔄 $mnemosyne_clone: $behind update(s) available — pulling..." >&2
+      if git -C "$mnemosyne_clone" pull --ff-only --quiet 2>/dev/null; then
+        echo "✓ $mnemosyne_clone updated" >&2
+        # the pulled repo has the renamed content: let its installer relink (never moves the clone, bin/up does)
+        if [[ "$(git -C "$mnemosyne_clone" rev-parse HEAD 2>/dev/null)" != "$head_before" ]] \
+          && mnemosyne_is_renamed "$mnemosyne_clone"; then
+          local install_log="${TMPDIR:-/tmp}/mnemosyne-cc-install.log"
+          if bash "$mnemosyne_clone/install.sh" > "$install_log" 2>&1; then
+            echo "✓ $mnemosyne_clone installed" >&2
+          else
+            echo "⚠️  $mnemosyne_clone install failed — see $install_log — continuing" >&2
+          fi
+        fi
+      else
+        echo "⚠️  $mnemosyne_clone pull failed (conflicts?) — continuing" >&2
+      fi
     fi
   fi
+  unfunction mnemosyne_is_clone mnemosyne_is_renamed mnemosyne_alias_root mnemosyne_sibling_dir mnemosyne_resolve 2>/dev/null
 
   local base_name
   base_name=$(basename "$(pwd)" | sed 's/[^a-zA-Z0-9_-]/_/g')

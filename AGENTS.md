@@ -21,8 +21,8 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | changing `arch/` or `docker/` | [arch/AGENTS.md](arch/AGENTS.md), [docker/AGENTS.md](docker/AGENTS.md) |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
-| agent config, KB, hooks, evals | the agent-home repo (next to this repo, on every machine), not this repo: read its `AGENTS.md` |
-| where agent-home gets cloned, or the `agent-home/` module | [docs/agents/install.md](docs/agents/install.md) "Where agent-home is cloned", runbooks "Install agent-home on a new machine" and "Migrate a machine from ~/.agents" in [docs/agents/runbooks.md](docs/agents/runbooks.md) |
+| agent config, KB, hooks, evals | the Mnemosyne repo (next to this repo, on every machine), not this repo: read its `AGENTS.md` |
+| where mnemosyne gets cloned, or the `mnemosyne/` module | [docs/agents/install.md](docs/agents/install.md) "Where mnemosyne is cloned", runbooks "Install mnemosyne on a new machine", "Migrate a machine from ~/.agents" and "Move a machine to the mnemosyne name" in [docs/agents/runbooks.md](docs/agents/runbooks.md) |
 
 ## Always
 
@@ -36,12 +36,12 @@ install            # entry point: picks modules, runs <module>/install.sh, then 
 bin/               # on PATH; bin/up updates everything, bin/dot runs install
 functions/         # zsh functions and completions, autoloaded
 <module>/          # one per tool, e.g. gh/, pyenv/, zsh/
-agent-home/        # clones the agent-home repo next to this repo, never into ~/.agents, and runs its installer
-claude/, opencode/ # shell glue only (cc, oc launchers, aliases); the config is in agent-home
+mnemosyne/         # clones the Mnemosyne repo next to this repo, never into ~/.agents, and runs its installer
+claude/, opencode/ # shell glue only (cc, oc launchers, aliases); the config is in Mnemosyne
 docs/agents/       # the topic docs above
 ```
 
-The **global** agent instructions, hooks, skills and KB live in the agent-home repo next to this one (`~/.config/agent-home/home` points at it), not here. Editing them changes how every agent session on the machine behaves, so only touch them when asked to.
+The **global** agent instructions, hooks, skills and KB live in the Mnemosyne repo next to this one (`~/.config/mnemosyne/home` points at it, and the legacy `~/.config/agent-home/home` until the renamed repo's installer runs), not here. `system/places.zsh` exports `MNEMOSYNE_HOME` (and `AGENT_HOME`, the same value, during the transition) and the named dir `~mn` for it; `~ah` is a legacy alias kept until a later cleanup. Editing them changes how every agent session on the machine behaves, so only touch them when asked to.
 
 ## Commits
 

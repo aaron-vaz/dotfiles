@@ -64,42 +64,52 @@ Pitfalls: one name that is not in an official repo makes `pacman -S` fail for th
 
 Pitfalls: with no `DOTFILES_CASKS` and no terminal, `homebrew/install.sh` skips the apps and writes no `~/.Brewfile`. A name not in `Brewfile.apps` is rejected with `unknown cask`. Do not run this on Linux: the apps part runs only on macOS.
 
-## Install agent-home on a new machine
+## Install mnemosyne on a new machine
 
-The same on every machine (Mac, Omarchy, work laptop): agent-home goes next to the dotfiles checkout and `~/.agents` is never touched. Never run `bin/up`. Background: [install.md](install.md), "Where agent-home is cloned".
+The same on every machine (Mac, Omarchy, work laptop): mnemosyne goes next to the dotfiles checkout and `~/.agents` is never touched. Never run `bin/up`. Background: [install.md](install.md), "Where mnemosyne is cloned".
 
 1. Optional proof that `~/.agents` stays untouched: `ls -lA ~/.agents > /tmp/agents.before` (skip when it does not exist).
-2. Name the private KB store. The installer reads its git URL from this file and, without it, skips the private store with a warning. agent-home's `docs/runbooks.md`, "Set up a new machine" (the repo sits next to this one), covers the rest:
+2. Name the private KB store. The installer reads its git URL from this file and, without it, skips the private store with a warning. Mnemosyne's `docs/runbooks.md`, "Set up a new machine" (the repo sits next to this one), covers the rest:
 
    ```sh
-   mkdir -p ~/.config/agent-home
-   echo '<private-store-git-url>' > ~/.config/agent-home/private-url
+   mkdir -p ~/.config/mnemosyne
+   echo '<private-store-git-url>' > ~/.config/mnemosyne/private-url
    ```
 
-3. Trust each git server in use (agent-home's and the private store's): run `ssh -T git@<git-host>` once in a terminal, and compare the host key fingerprint with `ssh-keygen -F <git-host> -l` on a machine that already connects before you answer `yes`. The installer may have no terminal for the prompt, and an unknown host fails with `Host key verification failed`.
+3. Trust each git server in use (Mnemosyne's and the private store's): run `ssh -T git@<git-host>` once in a terminal, and compare the host key fingerprint with `ssh-keygen -F <git-host> -l` on a machine that already connects before you answer `yes`. The installer may have no terminal for the prompt, and an unknown host fails with `Host key verification failed`.
 4. Install the module:
 
    ```sh
-   ./install --only agent-home --no-update
+   ./install --only mnemosyne --no-update
    ```
 
-   A path of your own instead: `AGENT_HOME_DIR=/abs/path ./install --only agent-home --no-update` (absolute, outside this repo).
-5. Verify: the output says `cloning agent-home to <parent of dotfiles>/agent-home` (or `updating agent-home at`) and ends with `agent-home installed`. `cat ~/.config/agent-home/root` prints that clone. `ls -lA ~/.agents | diff - /tmp/agents.before` prints nothing.
-6. Updates: `up` fast-forwards the clone the alias file names. By hand: `git -C "$(head -n 1 ~/.config/agent-home/root)" pull --ff-only`.
-7. Test the logic, not the machine: `bash agent-home/test-install.sh`.
+   A path of your own instead: `MNEMOSYNE_DIR=/abs/path ./install --only mnemosyne --no-update` (absolute, outside this repo).
+5. Verify: the output says `cloning mnemosyne to <parent of dotfiles>/mnemosyne` (or `updating mnemosyne at`) and ends with `mnemosyne installed`. `cat ~/.config/mnemosyne/root` prints that clone. `ls -lA ~/.agents | diff - /tmp/agents.before` prints nothing.
+6. Updates: `up` fast-forwards the clone the alias file names. By hand: `git -C "$(head -n 1 ~/.config/mnemosyne/root)" pull --ff-only`.
+7. Test the logic, not the machine: `bash mnemosyne/test-install.sh`.
 
-Pitfalls: a plain directory already at the clone path is left alone with a warning: move it or set `AGENT_HOME_DIR`. A machine whose install still comes from `~/.agents` is migrated by the same command: see the next runbook.
+Pitfalls: a plain directory already at the clone path is left alone with a warning: move it or set `MNEMOSYNE_DIR`. A machine whose install still comes from `~/.agents` is migrated by the same command: see the next runbook.
 
 ## Migrate a machine from ~/.agents
 
-For a machine whose agent-home install comes from a clone at `~/.agents` (the old default), or from any clone that is not the one next to dotfiles. Never run `bin/up`.
+For a machine whose mnemosyne install comes from a clone at `~/.agents` (the old default), or from any clone that is not the one next to dotfiles. Never run `bin/up`.
 
-1. Run the same command as a new machine: `./install --only agent-home --no-update`. The module sees the previous root (the alias file, else a clone at `~/.agents`) and runs `<clone>/install.sh --adopt` on the new clone.
-2. Verify: the output has `migrated from <old> to <clone>` and ends with `agent-home installed`. `cat ~/.config/agent-home/root` and `readlink ~/.config/agent-home/home` print the new clone. `readlink ~/.claude/CLAUDE.md` points into it. The private KB store (`kb/private`) is now in the new clone.
-3. A second `./install --only agent-home --no-update` runs a plain install and prints no `migrated` line.
+1. Run the same command as a new machine: `./install --only mnemosyne --no-update`. The module sees the previous root (the alias file, else a clone at `~/.agents`) and runs `<clone>/install.sh --adopt` on the new clone.
+2. Verify: the output has `migrated from <old> to <clone>` and ends with `mnemosyne installed`. `cat ~/.config/mnemosyne/root` and `readlink ~/.config/mnemosyne/home` print the new clone. `readlink ~/.claude/CLAUDE.md` points into it. The private KB store (`kb/private`) is now in the new clone.
+3. A second `./install --only mnemosyne --no-update` runs a plain install and prints no `migrated` line.
 4. The old clone is untouched and unused. Delete it yourself after you check it holds nothing you need; the installer never does.
 
-Pitfalls: a `~/.agents` in the old dotfiles layout (the KB inside it, no `.git`) is not migrated by the module: follow agent-home's runbook "Move an existing ~/.agents install to the new location" (`cutover.sh`).
+Pitfalls: a `~/.agents` in the old dotfiles layout (the KB inside it, no `.git`) is not migrated by the module: follow Mnemosyne's runbook "Move an existing ~/.agents install to the new location" (`cutover.sh`).
+
+## Move a machine to the mnemosyne name
+
+For a machine whose Mnemosyne clone is still at `<parent>/agent-home`. Run `up` twice: the first run pulls dotfiles and exits, the second runs the module and the clone migration (see [install.md](install.md), "Where mnemosyne is cloned"). The migration runs only once the clone's `.claude-plugin/marketplace.json` names `mnemosyne`.
+
+1. `up`, then `up` again.
+2. Verify: `ls -l <parent>/agent-home` shows a link to `mnemosyne`. `git -C <parent>/mnemosyne remote get-url origin` ends in `mnemosyne.git`. `cat ~/.config/mnemosyne/root` prints `<parent>/mnemosyne`. A `WARN` in the output means a skip: a `<parent>/mnemosyne` that already exists, or uncommitted changes in the clone. Fix that and run `up` again.
+3. Rollback: `rm <parent>/agent-home` (the link), then `mv <parent>/mnemosyne <parent>/agent-home`, and set the remote back with `git -C <parent>/agent-home remote set-url origin <old-url>` if you want it.
+
+Pitfalls: a clone in a custom dir (`MNEMOSYNE_DIR` or `AGENT_HOME_DIR`) is not moved: rename it yourself. The old URL redirects on GitHub, so a clone with the old remote keeps working.
 
 ## Add a module
 

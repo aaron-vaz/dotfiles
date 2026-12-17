@@ -1,27 +1,33 @@
-# Places: $AGENT_HOME, $KB, $KB_PRIVATE and the named dirs ~dot ~ah ~kb ~kbp ~code (cd ~kb, nvim ~dot/zsh)
+# Places: $MNEMOSYNE_HOME (and $AGENT_HOME, same path), $KB, $KB_PRIVATE and the named dirs ~dot ~mn ~kb ~kbp ~code (cd ~kb, nvim ~dot/zsh)
 
-# the same clone the agent-home module and cc use; a value already set (the Claude hook) wins
-if [[ -z $AGENT_HOME && -r $DOTFILES/agent-home/resolve.sh ]]; then
-  source $DOTFILES/agent-home/resolve.sh
-  _places_ah=$(agent_home_resolve)
-  agent_home_is_clone $_places_ah && export AGENT_HOME=$_places_ah
-  unset _places_ah _ahr_root
-  unfunction agent_home_is_clone agent_home_sibling_dir agent_home_resolve
+# the clone the mnemosyne module and cc use; a value already set wins: MNEMOSYNE_HOME, else AGENT_HOME
+# (the Claude hook sets both). Both are exported, to the same path, while AGENT_HOME is still read.
+if [[ -z $MNEMOSYNE_HOME && -n $AGENT_HOME ]]; then
+  MNEMOSYNE_HOME=$AGENT_HOME
+elif [[ -z $MNEMOSYNE_HOME && -r $DOTFILES/mnemosyne/resolve.sh ]]; then
+  source $DOTFILES/mnemosyne/resolve.sh
+  _places_mn=$(mnemosyne_resolve)
+  mnemosyne_is_clone $_places_mn && MNEMOSYNE_HOME=$_places_mn
+  unset _places_mn
+  unfunction mnemosyne_is_clone mnemosyne_is_renamed mnemosyne_alias_root mnemosyne_sibling_dir mnemosyne_resolve
+fi
+if [[ -n $MNEMOSYNE_HOME ]]; then
+  export MNEMOSYNE_HOME AGENT_HOME=$MNEMOSYNE_HOME
 fi
 
-if [[ -d $AGENT_HOME/kb ]]; then
-  export KB=${KB:-$AGENT_HOME/kb}
-  [[ -d $AGENT_HOME/kb/private ]] && export KB_PRIVATE=${KB_PRIVATE:-$AGENT_HOME/kb/private}
+if [[ -d $MNEMOSYNE_HOME/kb ]]; then
+  export KB=${KB:-$MNEMOSYNE_HOME/kb}
+  [[ -d $MNEMOSYNE_HOME/kb/private ]] && export KB_PRIVATE=${KB_PRIVATE:-$MNEMOSYNE_HOME/kb/private}
 fi
 
 # The one table of places: name, path, description. system/completion.zsh offers
 # the described names after "~<TAB>", from _places_described.
 _places_table=(
-  dot  "$DOTFILES"    'dotfiles repo'
-  ah   "$AGENT_HOME"  'agent-home clone'
-  kb   "$KB"          'knowledge base'
-  kbp  "$KB_PRIVATE"  'private knowledge base'
-  code "$PROJECTS"    "projects (${PROJECTS/#$HOME/~})"
+  dot  "$DOTFILES"        'dotfiles repo'
+  mn   "$MNEMOSYNE_HOME"  'mnemosyne clone'
+  kb   "$KB"              'knowledge base'
+  kbp  "$KB_PRIVATE"      'private knowledge base'
+  code "$PROJECTS"        "projects (${PROJECTS/#$HOME/~})"
 )
 
 # hash -d takes the path as is: only for dirs that exist; only those are described
@@ -33,3 +39,6 @@ for _places_name _places_dir _places_desc in "${_places_table[@]}"; do
   _places_described[$_places_name]=$_places_desc
 done
 unset _places_table _places_name _places_dir _places_desc
+
+# ~ah: the legacy name of ~mn, kept undescribed (no completion) until a later cleanup removes it
+[[ -d $MNEMOSYNE_HOME ]] && hash -d ah=$MNEMOSYNE_HOME

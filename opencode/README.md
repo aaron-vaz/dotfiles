@@ -1,6 +1,6 @@
 # OpenCode
 
-Shell glue for OpenCode. The config itself (instructions, settings, skills) lives in the agent-home repo, cloned by the `agent-home` module next to the dotfiles checkout (never into `~/.agents`): see its `adapters/opencode/README.md`.
+Shell glue for OpenCode. The config itself (instructions, settings, skills) lives in the Mnemosyne repo, cloned by the `mnemosyne` module next to the dotfiles checkout (never into `~/.agents`): see its `adapters/opencode/README.md`.
 
 ## Files
 

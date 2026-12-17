@@ -1,6 +1,6 @@
 # Claude Code
 
-Shell glue for Claude Code. The config itself (instructions, hooks, agents, rules, skills) lives in the agent-home repo, cloned by the `agent-home` module next to the dotfiles checkout (never into `~/.agents`): see its `README.md` and `adapters/claude/README.md`.
+Shell glue for Claude Code. The config itself (instructions, hooks, agents, rules, skills) lives in the Mnemosyne repo, cloned by the `mnemosyne` module next to the dotfiles checkout (never into `~/.agents`): see its `README.md` and `adapters/claude/README.md`.
 
 ## Files
 
@@ -23,7 +23,7 @@ Shell glue for Claude Code. The config itself (instructions, hooks, agents, rule
 Auto-features:
 - Session named from git branch or ticket ID in `sessions/current.md`
 - Auto-resume prompt if recent session exists (<7 days)
-- agent-home (the clone `~/.config/agent-home/root` names, else the one next to dotfiles) git pull on launch (if updates available)
+- mnemosyne (the clone `~/.config/mnemosyne/root` names, else the one next to dotfiles) git pull on launch (if updates available); when the pull moved HEAD on a renamed clone, `cc` also runs the clone's `install.sh`
 - In-session rename: write to `~/.claude/sessions/.rename-request` → tmux renames automatically
 
 For direct launch without tmux, use `cla` (alias for `claude`).
