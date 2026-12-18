@@ -13,8 +13,7 @@
 #     removed when it is a link to the same file.
 #   - a harness link into another mnemosyne clone (one this machine moved away from), at the
 #     same relative path as mnemosyne's file for that harness, is pointed at that file in
-#     <clone>, but only when <clone> owns the install: ~/.config/mnemosyne/root (else the legacy
-#     ~/.config/agent-home/root) names it.
+#     <clone>, but only when <clone> owns the install: ~/.config/mnemosyne/root names it.
 #     Clones are compared by physical path, so a path through a symlink is the same clone. A
 #     link to that path under a directory that is not a clone stays.
 #   - skill links in the clone's skills directory that point outside the clone and that git

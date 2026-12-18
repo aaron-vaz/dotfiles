@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Runs mnemosyne/install.sh, mnemosyne/update.sh, mnemosyne/resolve.sh, mnemosyne/rename.sh, mnemosyne/omarchy-links.sh
+# Runs mnemosyne/install.sh, mnemosyne/update.sh, mnemosyne/resolve.sh, mnemosyne/omarchy-links.sh
 # and the cc launcher's clone lookup against a local bare repo standing in for mnemosyne, in a
 # temporary HOME and DOTFILES. No network. Run it from anywhere: bash mnemosyne/test-install.sh
 # The stand-in's install.sh records the clone it runs from in $INSTALL_LOG and its arguments in
@@ -9,7 +9,7 @@
 set -u
 
 # the caller's config dir and clone would lead the scripts under test to the real harness links
-unset XDG_CONFIG_HOME AGENT_HOME MNEMOSYNE_HOME MNEMOSYNE_DIR MNEMOSYNE_URL AGENT_HOME_DIR AGENT_HOME_URL
+unset XDG_CONFIG_HOME MNEMOSYNE_HOME MNEMOSYNE_DIR MNEMOSYNE_URL
 
 module=$(cd "$(dirname "$0")" && pwd -P)
 
@@ -20,8 +20,7 @@ home=$tmp/home
 work=$tmp/work
 dotfiles=$work/dotfiles
 sibling=$work/mnemosyne
-upstream=$tmp/aaron-vaz/agent-home.git
-upstream_m=$tmp/aaron-vaz/mnemosyne.git
+upstream=$tmp/aaron-vaz/mnemosyne.git
 INSTALL_LOG=$tmp/install.log
 ARGS_LOG=$tmp/args.log
 
@@ -71,15 +70,15 @@ echo opencode > "$seed/adapters/opencode/AGENTS.md"
 echo global > "$seed/global/AGENTS.md"
 ln -s /somewhere/tracked "$seed/skills/tracked-link"
 mkdir -p "$seed/.claude-plugin"
-printf '{\n  "name": "agent-home",\n  "plugins": [{ "name": "agent-home" }]\n}\n' > "$seed/.claude-plugin/marketplace.json"
+printf '{\n  "name": "mnemosyne",\n  "plugins": [{ "name": "mnemosyne" }]\n}\n' > "$seed/.claude-plugin/marketplace.json"
 cat > "$seed/install.sh" << 'EOF'
 #!/usr/bin/env bash
 root=$(cd "$(dirname "$0")" && pwd -P)
 echo "$root" >> "$INSTALL_LOG"
 echo "[$*]" >> "$ARGS_LOG"
 [ -z "${FAIL_ADOPT:-}" ] || [ "$*" != --adopt ] || exit 1
-mkdir -p "$HOME/.config/agent-home"
-echo "$root" > "$HOME/.config/agent-home/root"
+mkdir -p "$HOME/.config/mnemosyne"
+echo "$root" > "$HOME/.config/mnemosyne/root"
 EOF
 chmod +x "$seed/install.sh"
 git -C "$seed" add -A
@@ -119,7 +118,7 @@ snapshot() {
 
 # run_install [VAR=value ...]: ./install runs a module with bash -e and no terminal
 run_install() {
-  output=$(env -u DOTFILES_AGENT_HOME_REPLACE -u MNEMOSYNE_DIR -u AGENT_HOME_DIR HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$upstream" "$@" \
+  output=$(env -u MNEMOSYNE_DIR HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$upstream" "$@" \
     bash -e "$dotfiles/mnemosyne/install.sh" < /dev/null 2>&1)
   status=$?
 }
@@ -151,7 +150,7 @@ check "fresh: installer ran from the sibling" "$(installed)" "$sibling"
 check "fresh: plain install" "$(install_args)" "[]"
 check "fresh: ~/.agents stays absent" "$(test -e "$home/.agents" && echo yes)" ""
 check "fresh: head" "$(head_of "$sibling")" "$(head_of "$upstream")"
-check "fresh: alias names the sibling" "$(cat "$home/.config/agent-home/root")" "$sibling"
+check "fresh: alias names the sibling" "$(cat "$home/.config/mnemosyne/root")" "$sibling"
 lacks "fresh: no migration message" "$output" "migrated from"
 
 # a second run: the alias names the sibling, the clone is fast-forwarded, a plain install
@@ -174,21 +173,7 @@ check "foreign ~/.agents: status" "$status" 0
 check "foreign ~/.agents: installer ran from the sibling" "$(installed)" "$sibling"
 check "foreign ~/.agents: plain install" "$(install_args)" "[]"
 check "foreign ~/.agents: byte-identical" "$(snapshot "$home/.agents")" "$(cat "$tmp/agents.snapshot")"
-check "foreign ~/.agents: nothing moved aside" "$(ls -A "$home" | grep -c pre-agent-home)" 0
 check "foreign ~/.agents: no prompt text" "$(printf '%s' "$output" | grep -c 'move it aside')" 0
-
-# the removed DOTFILES_AGENT_HOME_REPLACE has no effect, whatever its value
-for answer in yes sibling no
-do
-  fresh
-  foreign_agents
-  snapshot "$home/.agents" > "$tmp/agents.snapshot"
-  run_install DOTFILES_AGENT_HOME_REPLACE=$answer
-  check "REPLACE=$answer ignored: status" "$status" 0
-  check "REPLACE=$answer ignored: installer ran from the sibling" "$(installed)" "$sibling"
-  check "REPLACE=$answer ignored: ~/.agents byte-identical" "$(snapshot "$home/.agents")" "$(cat "$tmp/agents.snapshot")"
-  check "REPLACE=$answer ignored: nothing moved aside" "$(ls -A "$home" | grep -c pre-agent-home)" 0
-done
 
 # the old layout (the KB inside ~/.agents, no clone) is not migrated here: plain install, ~/.agents untouched
 fresh
@@ -201,7 +186,7 @@ check "old layout: installer ran from the sibling" "$(installed)" "$sibling"
 check "old layout: plain install" "$(install_args)" "[]"
 check "old layout: ~/.agents byte-identical" "$(snapshot "$home/.agents")" "$(cat "$tmp/agents.snapshot")"
 
-# migration, ~/.agents is an old agent-home clone: --adopt, the old clone untouched, then plain installs
+# migration, ~/.agents is an old mnemosyne clone: --adopt, the old clone untouched, then plain installs
 fresh
 git clone -q "$upstream" "$home/.agents"
 snapshot "$home/.agents" > "$tmp/agents.snapshot"
@@ -212,7 +197,7 @@ check "migrate ~/.agents: --adopt" "$(install_args)" "[--adopt]"
 has "migrate ~/.agents: says where from" "$output" "migrated from $home/.agents to $sibling"
 has "migrate ~/.agents: says it can be deleted" "$output" "delete it after you check"
 check "migrate ~/.agents: old clone untouched" "$(snapshot "$home/.agents")" "$(cat "$tmp/agents.snapshot")"
-check "migrate ~/.agents: alias names the sibling" "$(cat "$home/.config/agent-home/root")" "$sibling"
+check "migrate ~/.agents: alias names the sibling" "$(cat "$home/.config/mnemosyne/root")" "$sibling"
 run_install
 check "migrate ~/.agents: second run is plain" "$(install_args)" "[--adopt]
 []"
@@ -222,23 +207,23 @@ check "migrate ~/.agents: old clone still untouched" "$(snapshot "$home/.agents"
 # migration, the alias file names a clone somewhere else, ~/.agents is plain
 fresh
 foreign_agents
-git clone -q "$upstream" "$tmp/old/agent-home"
-mkdir -p "$home/.config/agent-home"
-echo "$tmp/old/agent-home" > "$home/.config/agent-home/root"
-snapshot "$tmp/old/agent-home" > "$tmp/old.snapshot"
+git clone -q "$upstream" "$tmp/old/mnemosyne-old"
+mkdir -p "$home/.config/mnemosyne"
+echo "$tmp/old/mnemosyne-old" > "$home/.config/mnemosyne/root"
+snapshot "$tmp/old/mnemosyne-old" > "$tmp/old.snapshot"
 snapshot "$home/.agents" > "$tmp/agents.snapshot"
 run_install
 check "migrate alias: status" "$status" 0
 check "migrate alias: --adopt" "$(install_args)" "[--adopt]"
-has "migrate alias: says where from" "$output" "migrated from $tmp/old/agent-home to $sibling"
-check "migrate alias: old clone untouched" "$(snapshot "$tmp/old/agent-home")" "$(cat "$tmp/old.snapshot")"
+has "migrate alias: says where from" "$output" "migrated from $tmp/old/mnemosyne-old to $sibling"
+check "migrate alias: old clone untouched" "$(snapshot "$tmp/old/mnemosyne-old")" "$(cat "$tmp/old.snapshot")"
 check "migrate alias: ~/.agents byte-identical" "$(snapshot "$home/.agents")" "$(cat "$tmp/agents.snapshot")"
 rm -rf "$tmp/old"
 
 # an alias that names nothing is no previous root: plain install
 fresh
-mkdir -p "$home/.config/agent-home"
-echo "$tmp/gone" > "$home/.config/agent-home/root"
+mkdir -p "$home/.config/mnemosyne"
+echo "$tmp/gone" > "$home/.config/mnemosyne/root"
 run_install
 check "stale alias: status" "$status" 0
 check "stale alias: plain install" "$(install_args)" "[]"
@@ -264,7 +249,7 @@ has "sibling not a clone: warns" "$output" "is not a mnemosyne clone"
 check "sibling not a clone: nothing installed" "$(installed)" ""
 check "sibling not a clone: untouched" "$(snapshot "$sibling")" "$(cat "$tmp/sibling.snapshot")"
 
-# a git checkout without the KB script is not agent-home either
+# a git checkout without the KB script is not a mnemosyne clone either
 fresh
 git init -q "$sibling"
 run_install
@@ -275,16 +260,16 @@ check "sibling other repo: nothing installed" "$(installed)" ""
 fresh
 foreign_agents
 snapshot "$home/.agents" > "$tmp/agents.snapshot"
-run_install MNEMOSYNE_DIR="$tmp/elsewhere/agent-home"
+run_install MNEMOSYNE_DIR="$tmp/elsewhere/mnemosyne-custom"
 check "MNEMOSYNE_DIR: status" "$status" 0
-check "MNEMOSYNE_DIR: installer ran from it" "$(installed)" "$tmp/elsewhere/agent-home"
+check "MNEMOSYNE_DIR: installer ran from it" "$(installed)" "$tmp/elsewhere/mnemosyne-custom"
 check "MNEMOSYNE_DIR: ~/.agents byte-identical" "$(snapshot "$home/.agents")" "$(cat "$tmp/agents.snapshot")"
 check "MNEMOSYNE_DIR: no sibling" "$(test -e "$sibling" && echo yes)" ""
 
 # MNEMOSYNE_DIR must be absolute
 fresh
 mkdir -p "$tmp/cwd"
-output=$(cd "$tmp/cwd" && env HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$upstream" MNEMOSYNE_DIR=relative/agent-home \
+output=$(cd "$tmp/cwd" && env HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$upstream" MNEMOSYNE_DIR=relative/mnemosyne-custom \
   bash -e "$dotfiles/mnemosyne/install.sh" < /dev/null 2>&1)
 status=$?
 check "MNEMOSYNE_DIR relative: refused" "$([ "$status" -ne 0 ] && echo yes)" yes
@@ -294,14 +279,14 @@ check "MNEMOSYNE_DIR relative: nothing installed" "$(installed)" ""
 
 # MNEMOSYNE_DIR must be outside the dotfiles repo, however the path is spelled
 fresh
-run_install MNEMOSYNE_DIR="$dotfiles/nested/agent-home"
+run_install MNEMOSYNE_DIR="$dotfiles/nested/mnemosyne-custom"
 check "MNEMOSYNE_DIR inside dotfiles: refused" "$([ "$status" -ne 0 ] && echo yes)" yes
 has "MNEMOSYNE_DIR inside dotfiles: says why" "$output" "is inside the dotfiles repo"
 check "MNEMOSYNE_DIR inside dotfiles: nothing created" "$(test -e "$dotfiles/nested" && echo yes)" ""
-run_install MNEMOSYNE_DIR="$dotfiles/../dotfiles/nested/agent-home"
+run_install MNEMOSYNE_DIR="$dotfiles/../dotfiles/nested/mnemosyne-custom"
 check "MNEMOSYNE_DIR inside dotfiles through ..: refused" "$([ "$status" -ne 0 ] && echo yes)" yes
 ln -s "$dotfiles" "$tmp/dotfiles-link"
-run_install MNEMOSYNE_DIR="$tmp/dotfiles-link/nested/agent-home"
+run_install MNEMOSYNE_DIR="$tmp/dotfiles-link/nested/mnemosyne-custom"
 check "MNEMOSYNE_DIR inside dotfiles through a link: refused" "$([ "$status" -ne 0 ] && echo yes)" yes
 check "MNEMOSYNE_DIR inside dotfiles: nothing installed" "$(installed)" ""
 rm "$tmp/dotfiles-link"
@@ -418,16 +403,16 @@ rm "$tmp/worklink"
 old_owner() {
   fresh
   git clone -q "$upstream" "$sibling"
-  git clone -q "$upstream" "$tmp/old/agent-home"
-  mkdir -p "$home/.config/agent-home" "$home/.codex"
-  echo "$tmp/old/agent-home" > "$home/.config/agent-home/root"
-  ln -s "$tmp/old/agent-home/global/AGENTS.md" "$home/.codex/AGENTS.md"
+  git clone -q "$upstream" "$tmp/old/mnemosyne-old"
+  mkdir -p "$home/.config/mnemosyne" "$home/.codex"
+  echo "$tmp/old/mnemosyne-old" > "$home/.config/mnemosyne/root"
+  ln -s "$tmp/old/mnemosyne-old/global/AGENTS.md" "$home/.codex/AGENTS.md"
 }
 
 # the old clone owns the install: its links stay
 old_owner
 output=$(HOME="$home" DOTFILES="$dotfiles" sh -c '. "$DOTFILES/mnemosyne/resolve.sh"; . "$DOTFILES/mnemosyne/omarchy-links.sh"; mnemosyne_omarchy_links "$1"' sh "$sibling" < /dev/null 2>&1)
-check "old owner: link untouched" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/agent-home/global/AGENTS.md"
+check "old owner: link untouched" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/mnemosyne-old/global/AGENTS.md"
 lacks "old owner: no old clone message" "$output" "another mnemosyne clone"
 rm -rf "$tmp/old"
 
@@ -435,7 +420,7 @@ rm -rf "$tmp/old"
 old_owner
 run_install FAIL_ADOPT=1
 check "failed adopt: fails" "$([ "$status" -ne 0 ] && echo yes)" yes
-check "failed adopt: link untouched" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/agent-home/global/AGENTS.md"
+check "failed adopt: link untouched" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/mnemosyne-old/global/AGENTS.md"
 rm -rf "$tmp/old"
 
 # a successful --adopt moves them in the same run
@@ -456,18 +441,18 @@ do
   command -v "$shell" > /dev/null || continue
   resolve() { HOME="$home" DOTFILES="$dotfiles" "$shell" -c '. "$DOTFILES/mnemosyne/resolve.sh"; mnemosyne_resolve'; }
   git clone -q "$upstream" "$tmp/other-$shell"
-  rm -f "$home/.config/agent-home/root"
+  rm -f "$home/.config/mnemosyne/root"
   check "resolve ($shell): no alias file" "$(resolve)" "$sibling"
-  mkdir -p "$home/.config/agent-home"
-  echo "$tmp/other-$shell" > "$home/.config/agent-home/root"
+  mkdir -p "$home/.config/mnemosyne"
+  echo "$tmp/other-$shell" > "$home/.config/mnemosyne/root"
   check "resolve ($shell): alias names a clone" "$(resolve)" "$tmp/other-$shell"
-  echo "$tmp/notclone" > "$home/.config/agent-home/root"
+  echo "$tmp/notclone" > "$home/.config/mnemosyne/root"
   check "resolve ($shell): alias names a plain directory" "$(resolve)" "$sibling"
-  echo "$tmp/gone" > "$home/.config/agent-home/root"
+  echo "$tmp/gone" > "$home/.config/mnemosyne/root"
   check "resolve ($shell): alias names nothing" "$(resolve)" "$sibling"
-  echo "relative/agent-home" > "$home/.config/agent-home/root"
+  echo "relative/mnemosyne-custom" > "$home/.config/mnemosyne/root"
   check "resolve ($shell): alias is relative" "$(resolve)" "$sibling"
-  : > "$home/.config/agent-home/root"
+  : > "$home/.config/mnemosyne/root"
   check "resolve ($shell): alias is empty" "$(resolve)" "$sibling"
   check "sibling dir ($shell)" "$(HOME="$home" DOTFILES="$dotfiles" "$shell" -c '. "$DOTFILES/mnemosyne/resolve.sh"; mnemosyne_sibling_dir')" "$sibling"
   rm -rf "$tmp/other-$shell"
@@ -493,17 +478,17 @@ done
 
 # update.sh follows an alias to a clone elsewhere
 fresh
-run_install MNEMOSYNE_DIR="$tmp/elsewhere/agent-home"
+run_install MNEMOSYNE_DIR="$tmp/elsewhere/mnemosyne-custom"
 publish update-alias
 : > "$INSTALL_LOG"
 run_update sh
-check "update alias elsewhere: fast-forwarded" "$(head_of "$tmp/elsewhere/agent-home")" "$(head_of "$upstream")"
-check "update alias elsewhere: installer ran from it" "$(installed)" "$tmp/elsewhere/agent-home"
+check "update alias elsewhere: fast-forwarded" "$(head_of "$tmp/elsewhere/mnemosyne-custom")" "$(head_of "$upstream")"
+check "update alias elsewhere: installer ran from it" "$(installed)" "$tmp/elsewhere/mnemosyne-custom"
 
 # update.sh without an alias file falls back to the sibling
 fresh
 run_install
-rm "$home/.config/agent-home/root"
+rm "$home/.config/mnemosyne/root"
 publish update-default
 : > "$INSTALL_LOG"
 run_update sh
@@ -551,15 +536,15 @@ then
   git clone -q "$upstream" "$home/.agents"
   git clone -q "$upstream" "$sibling"
   git clone -q "$upstream" "$tmp/elsewhere-clone"
-  mkdir -p "$home/.config/agent-home"
-  echo "$tmp/elsewhere-clone" > "$home/.config/agent-home/root"
+  mkdir -p "$home/.config/mnemosyne"
+  echo "$tmp/elsewhere-clone" > "$home/.config/mnemosyne/root"
   publish cc-alias
   run_cc
   check "cc alias: followed the alias" "$(head_of "$tmp/elsewhere-clone")" "$(head_of "$upstream")"
   check "cc alias: sibling untouched" "$(head_of "$sibling")" "$(git -C "$sibling" rev-parse origin/main)"
   check "cc alias: ~/.agents untouched" "$(git -C "$home/.agents" rev-parse HEAD)" "$(git -C "$home/.agents" rev-parse origin/main)"
 
-  rm "$home/.config/agent-home/root"
+  rm "$home/.config/mnemosyne/root"
   publish cc-sibling
   run_cc
   check "cc no alias: fell back to the sibling" "$(head_of "$sibling")" "$(head_of "$upstream")"
@@ -571,316 +556,53 @@ then
   check "cc no alias, no sibling: ~/.agents not pulled" "$(test "$(head_of "$home/.agents")" = "$(head_of "$upstream")" && echo pulled)" ""
 fi
 
-# ---- the rename: a clone at <parent>/agent-home moves to <parent>/mnemosyne once the repo has the
-# renamed content. Two upstreams stand for the old name and the new one, as GitHub redirects.
-legacy=$work/agent-home
-
-# seedn is the stand-in repo that gets renamed: the old content in both bare repos, no rename yet
-renamed_upstream() {
-  rm -rf "$upstream" "$upstream_m" "$tmp/seedn"
-  git clone -q "$seed" "$tmp/seedn"
-  git clone -q --bare "$tmp/seedn" "$upstream"
-  git clone -q --bare "$tmp/seedn" "$upstream_m"
-}
-
-push_n() {
-  git -C "$tmp/seedn" add -A
-  git -C "$tmp/seedn" commit -q -m "$1"
-  git -C "$tmp/seedn" push -q "$upstream" main
-  git -C "$tmp/seedn" push -q "$upstream_m" main
-}
-
-# the commit that renames the repo: the marketplace name and an installer that writes the new alias file
-publish_rename() {
-  printf '{\n  "name": "mnemosyne",\n  "plugins": [{ "name": "mnemosyne" }]\n}\n' > "$tmp/seedn/.claude-plugin/marketplace.json"
-  cat > "$tmp/seedn/install.sh" << 'EOF'
-#!/usr/bin/env bash
-root=$(cd "$(dirname "$0")" && pwd -P)
-echo "$root" >> "$INSTALL_LOG"
-echo "[$*]" >> "$ARGS_LOG"
-mkdir -p "$HOME/.config/mnemosyne"
-echo "$root" > "$HOME/.config/mnemosyne/root"
-EOF
-  chmod +x "$tmp/seedn/install.sh"
-  push_n rename
-}
-
-publish_n() {
-  echo "$1" > "$tmp/seedn/$1"
-  push_n "$1"
-}
-
-# a machine that still has the old layout: a clone at <parent>/agent-home, the legacy alias file
-old_machine() {
-  fresh
-  renamed_upstream
-  git clone -q "$upstream" "$legacy"
-  mkdir -p "$home/.config/agent-home"
-  echo "$legacy" > "$home/.config/agent-home/root"
-}
-
-# the checks every successful move shares
-moved_checks() {
-  check "$1: moved to mnemosyne" "$(mnemosyne_is_clone_test "$work/mnemosyne")" yes
-  check "$1: relative link at the old name" "$(readlink "$legacy")" mnemosyne
-  check "$1: origin rewritten" "$(git -C "$work/mnemosyne" config --get remote.origin.url)" "$2"
-  check "$1: installer ran from the new path" "$(tail -n 1 "$INSTALL_LOG")" "$work/mnemosyne"
-  check "$1: new alias names the new path" "$(cat "$home/.config/mnemosyne/root")" "$work/mnemosyne"
-  has "$1: says it moved" "$output" "moved $legacy to $work/mnemosyne"
-}
-
 mnemosyne_is_clone_test() {
   [ -e "$1/.git" ] && [ -f "$1/kb/search-kb.sh" ] && echo yes
 }
 
-# (a) old repo content: no move, no link, the remote and the output as before
-old_machine
-run_update sh
-check "old content update: status" "$status" 0
-check "old content update: not moved" "$(test -e "$work/mnemosyne" -o -L "$work/mnemosyne" && echo yes)" ""
-check "old content update: no link" "$(test -L "$legacy" && echo yes)" ""
-check "old content update: origin unchanged" "$(git -C "$legacy" config --get remote.origin.url)" "$upstream"
-check "old content update: installer ran from the clone" "$(installed)" "$legacy"
-lacks "old content update: no move line" "$output" "moved"
-lacks "old content update: no origin line" "$output" "origin of"
-run_install
-check "old content install: status" "$status" 0
-check "old content install: not moved" "$(test -e "$work/mnemosyne" && echo yes)" ""
-check "old content install: no link" "$(test -L "$legacy" && echo yes)" ""
-check "old content install: origin unchanged" "$(git -C "$legacy" config --get remote.origin.url)" "$upstream"
-check "old content install: plain install from the clone" "$(install_args)" "[]
-[]"
-lacks "old content install: no move line" "$output" "moved"
-lacks "old content install: no origin line" "$output" "origin of"
-lacks "old content install: no WARN" "$output" "WARN"
-
-# (b) renamed content, through update.sh: moved, linked, origin rewritten, installer from the new path
-old_machine
-publish_rename
-run_update sh
-check "rename update: status" "$status" 0
-moved_checks "rename update" "$upstream_m"
-
-# (c) a second run changes nothing and says nothing of it
-before=$(cd "$work" && ls -l | sed 's/^[^ ]* *[0-9]* *[^ ]* *[^ ]* *[0-9]* *//')
-publish_n second-run
-run_update sh
-check "rename second update: status" "$status" 0
-lacks "rename second update: no move line" "$output" "moved"
-lacks "rename second update: no origin line" "$output" "origin of"
-lacks "rename second update: no link line" "$output" "linked"
-lacks "rename second update: no WARN" "$output" "WARN"
-check "rename second update: layout unchanged" "$(cd "$work" && ls -l | sed 's/^[^ ]* *[0-9]* *[^ ]* *[^ ]* *[0-9]* *//')" "$before"
-check "rename second update: fast-forwarded" "$(head_of "$work/mnemosyne")" "$(head_of "$upstream_m")"
-publish_n second-install
-run_install
-check "rename second install: status" "$status" 0
-lacks "rename second install: no move line" "$output" "moved"
-lacks "rename second install: no WARN" "$output" "WARN"
-check "rename second install: plain install" "$(tail -n 1 "$ARGS_LOG")" "[]"
-check "rename second install: layout unchanged" "$(cd "$work" && ls -l | sed 's/^[^ ]* *[0-9]* *[^ ]* *[^ ]* *[0-9]* *//')" "$before"
-
-# (b) the same through install.sh, which runs the new installer plain (the old name is the same clone)
-old_machine
-publish_rename
-run_install
-check "rename install: status" "$status" 0
-moved_checks "rename install" "$upstream_m"
-check "rename install: plain install" "$(install_args)" "[]"
-lacks "rename install: no adopt message" "$output" "migrated from"
-
-# the origin in each URL style is rewritten, keeping the style; other URLs stay
-for style in "https://github.com/aaron-vaz/agent-home.git" "https://github.com/aaron-vaz/agent-home" "git@github.com:aaron-vaz/agent-home.git"
-do
-  old_machine
-  git -C "$legacy" config "url.$upstream.insteadOf" "$style"
-  git -C "$legacy" remote set-url origin "$style"
-  publish_rename
-  git -C "$legacy" config "url.$upstream_m.insteadOf" "${style%agent-home*}mnemosyne${style##*agent-home}"
-  run_update sh
-  check "origin $style: status" "$status" 0
-  check "origin $style: rewritten" "$(git -C "$work/mnemosyne" config --get remote.origin.url)" "${style%agent-home*}mnemosyne${style##*agent-home}"
-  check "origin $style: moved" "$(mnemosyne_is_clone_test "$work/mnemosyne")" yes
-done
-old_machine
-git -C "$legacy" config "url.$upstream.insteadOf" "https://example.com/team/tools.git"
-git -C "$legacy" remote set-url origin "https://example.com/team/tools.git"
-publish_rename
-git -C "$legacy" config "url.$upstream_m.insteadOf" "https://example.com/team/tools.git"
-git -C "$legacy" config --unset "url.$upstream.insteadOf"
-run_update sh
-check "origin other: left as it is" "$(git -C "$work/mnemosyne" config --get remote.origin.url)" "https://example.com/team/tools.git"
-has "origin other: says so" "$output" "origin of $legacy is https://example.com/team/tools.git, left as it is"
-
-# a fork or a local path that is not aaron-vaz/agent-home is not rewritten
-old_machine
-git -C "$legacy" remote set-url origin "$tmp/other/agent-home.git"
-git clone -q --bare "$upstream" "$tmp/other/agent-home.git"
-publish_rename
-git -C "$tmp/other/agent-home.git" fetch -q "$upstream" main:main
-run_update sh
-check "origin fork: left as it is" "$(git -C "$work/mnemosyne" config --get remote.origin.url)" "$tmp/other/agent-home.git"
-has "origin fork: says so" "$output" "origin of $legacy is $tmp/other/agent-home.git, left as it is"
-rm -rf "$tmp/other"
-
-# (d) <parent>/mnemosyne exists: warn, move nothing
-old_machine
-publish_rename
-mkdir -p "$work/mnemosyne"
-echo mine > "$work/mnemosyne/file"
-run_install
-check "target exists: status" "$status" 0
-has "target exists: warns" "$output" "$work/mnemosyne exists"
-check "target exists: clone not moved" "$(test -L "$legacy" && echo link)" ""
-check "target exists: clone still there" "$(mnemosyne_is_clone_test "$legacy")" yes
-check "target exists: other directory untouched" "$(ls "$work/mnemosyne")" file
-check "target exists: installer ran from the clone" "$(installed)" "$legacy"
-
-# (e) a dirty clone is not moved
-old_machine
-publish_rename
-echo local >> "$legacy/kb/search-kb.sh"
-run_install
-check "dirty: status" "$status" 0
-has "dirty: warns" "$output" "has uncommitted changes, not moved"
-check "dirty: not moved" "$(test -e "$work/mnemosyne" && echo yes)" ""
-check "dirty: edit kept" "$(cat "$legacy/kb/search-kb.sh")" "local"
-
-# (f) a custom directory is not moved, MNEMOSYNE_DIR and the legacy AGENT_HOME_DIR alike
-for var in MNEMOSYNE_DIR AGENT_HOME_DIR
-do
-  fresh
-  renamed_upstream
-  git clone -q "$upstream" "$legacy"
-  publish_rename
-  output=$(env -u MNEMOSYNE_DIR -u AGENT_HOME_DIR HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$upstream" "$var=$legacy" \
-    bash -e "$dotfiles/mnemosyne/install.sh" < /dev/null 2>&1)
-  status=$?
-  check "$var: status" "$status" 0
-  has "$var: says not moved" "$output" "is not the default clone beside the dotfiles, not moved"
-  check "$var: not moved" "$(test -e "$work/mnemosyne" && echo yes)" ""
-  check "$var: not linked" "$(test -L "$legacy" && echo yes)" ""
-  check "$var: installer ran from it" "$(installed)" "$legacy"
-done
+# resolve order, in every shell that sources it: a valid alias file, then the sibling, then the default
 fresh
-renamed_upstream
-rm -rf "$tmp/elsewhere"
-git clone -q "$upstream" "$tmp/elsewhere/agent-home"
-publish_rename
-run_install MNEMOSYNE_DIR="$tmp/elsewhere/agent-home"
-has "custom dir named agent-home: says not moved" "$output" "not moved"
-check "custom dir named agent-home: still a real directory" "$(test -L "$tmp/elsewhere/agent-home" && echo link)" ""
-
-# (g) half-done: moved but not linked, the link is made
-old_machine
-publish_rename
-git -C "$legacy" pull -q
-mv "$legacy" "$work/mnemosyne"
-run_update sh
-check "half-done: status" "$status" 0
-check "half-done: relative link restored" "$(readlink "$legacy")" mnemosyne
-check "half-done: installer ran from the clone" "$(installed)" "$work/mnemosyne"
-
-# a fresh mnemosyne clone with renamed content: no alias file naming agent-home, so no link and no output
-fresh
-renamed_upstream
-publish_rename
-git clone -q "$upstream_m" "$sibling"
-for pass in first second
-do
-  run_update sh
-  check "fresh renamed clone, $pass run: status" "$status" 0
-  check "fresh renamed clone, $pass run: no agent-home link" "$(test -e "$legacy" -o -L "$legacy" && echo yes)" ""
-  lacks "fresh renamed clone, $pass run: no link line" "$output" "linked"
-  lacks "fresh renamed clone, $pass run: no WARN" "$output" "WARN"
-done
-
-# (h) a clone with a worktree: the worktree still points at the clone after the move
-old_machine
-git -C "$legacy" worktree add -q "$tmp/wt" -b wt
-publish_rename
-run_update sh
-check "worktree: status" "$status" 0
-check "worktree: moved" "$(mnemosyne_is_clone_test "$work/mnemosyne")" yes
-check "worktree: worktree works" "$(git -C "$tmp/wt" status > /dev/null 2>&1 && echo yes)" yes
-check "worktree: gitdir repaired" "$(cat "$tmp/wt/.git")" "gitdir: $work/mnemosyne/.git/worktrees/wt"
-check "worktree: clone lists it" "$(git -C "$work/mnemosyne" worktree list --porcelain | grep -c "^worktree $tmp/wt")" 1
-rm -rf "$tmp/wt"
-
-# (i) resolve order, in every shell that sources it
-fresh
-mkdir -p "$home/.config/mnemosyne" "$home/.config/agent-home"
-git clone -q "$upstream" "$tmp/alias-new"
-git clone -q "$upstream" "$tmp/alias-old"
+mkdir -p "$home/.config/mnemosyne"
+git clone -q "$upstream" "$tmp/alias-clone"
 for shell in sh bash dash zsh
 do
   command -v "$shell" > /dev/null || continue
   resolve() { HOME="$home" DOTFILES="$dotfiles" "$shell" -c '. "$DOTFILES/mnemosyne/resolve.sh"; mnemosyne_resolve'; }
-  rm -rf "$work/mnemosyne" "$work/agent-home"
-  rm -f "$home/.config/mnemosyne/root" "$home/.config/agent-home/root"
-  check "order ($shell): nothing there, the mnemosyne default" "$(resolve)" "$work/mnemosyne"
-  git clone -q "$upstream" "$work/agent-home"
-  check "order ($shell): only the legacy sibling" "$(resolve)" "$work/agent-home"
+  rm -rf "$work/mnemosyne"
+  rm -f "$home/.config/mnemosyne/root"
+  check "order ($shell): nothing there, the default" "$(resolve)" "$work/mnemosyne"
   git clone -q "$upstream" "$work/mnemosyne"
-  check "order ($shell): sibling mnemosyne beats sibling agent-home" "$(resolve)" "$work/mnemosyne"
-  echo "$tmp/alias-old" > "$home/.config/agent-home/root"
-  check "order ($shell): legacy alias beats the siblings" "$(resolve)" "$tmp/alias-old"
-  echo "$tmp/alias-new" > "$home/.config/mnemosyne/root"
-  check "order ($shell): alias mnemosyne beats alias agent-home" "$(resolve)" "$tmp/alias-new"
+  check "order ($shell): the sibling" "$(resolve)" "$work/mnemosyne"
+  echo "$tmp/alias-clone" > "$home/.config/mnemosyne/root"
+  check "order ($shell): alias beats the sibling" "$(resolve)" "$tmp/alias-clone"
   echo "$tmp/gone" > "$home/.config/mnemosyne/root"
-  check "order ($shell): a bad new alias does not fall back to the legacy alias" "$(resolve)" "$work/mnemosyne"
-  rm -rf "$work/mnemosyne" "$work/agent-home"
+  check "order ($shell): a bad alias falls back to the sibling" "$(resolve)" "$work/mnemosyne"
+  rm -rf "$work/mnemosyne"
 done
-rm -rf "$tmp/alias-new" "$tmp/alias-old"
+rm -rf "$tmp/alias-clone"
 
-# (i) a fresh install clones to <parent>/mnemosyne, from MNEMOSYNE_URL and from the legacy AGENT_HOME_URL
-fresh
-output=$(env -u MNEMOSYNE_URL -u AGENT_HOME_URL -u MNEMOSYNE_DIR -u AGENT_HOME_DIR HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$upstream" \
-  bash -e "$dotfiles/mnemosyne/install.sh" < /dev/null 2>&1)
-check "fresh MNEMOSYNE_URL: cloned to mnemosyne" "$(mnemosyne_is_clone_test "$work/mnemosyne")" yes
-check "fresh MNEMOSYNE_URL: no legacy sibling" "$(test -e "$legacy" -o -L "$legacy" && echo yes)" ""
-fresh
-output=$(env -u MNEMOSYNE_URL -u AGENT_HOME_URL -u MNEMOSYNE_DIR -u AGENT_HOME_DIR HOME="$home" DOTFILES="$dotfiles" AGENT_HOME_URL="$upstream" \
-  bash -e "$dotfiles/mnemosyne/install.sh" < /dev/null 2>&1)
-check "fresh AGENT_HOME_URL: cloned to mnemosyne" "$(mnemosyne_is_clone_test "$work/mnemosyne")" yes
-check "fresh AGENT_HOME_URL: no legacy sibling" "$(test -e "$legacy" -o -L "$legacy" && echo yes)" ""
-fresh
-output=$(env -u MNEMOSYNE_URL -u AGENT_HOME_URL -u MNEMOSYNE_DIR -u AGENT_HOME_DIR HOME="$home" DOTFILES="$dotfiles" MNEMOSYNE_URL="$tmp/missing.git" AGENT_HOME_URL="$upstream" \
-  bash -e "$dotfiles/mnemosyne/install.sh" < /dev/null 2>&1)
-has "MNEMOSYNE_URL beats AGENT_HOME_URL" "$output" "could not clone $tmp/missing.git"
-
-# (j) the owner lookup in omarchy-links reads either alias file, the new one first
-for names in new legacy both-new-wins
-do
-  fresh
-  git clone -q "$upstream" "$sibling"
-  git clone -q "$upstream" "$tmp/old/agent-home"
-  mkdir -p "$home/.config/mnemosyne" "$home/.config/agent-home" "$home/.codex"
-  case "$names" in
-    new) echo "$sibling" > "$home/.config/mnemosyne/root" ;;
-    legacy) echo "$sibling" > "$home/.config/agent-home/root" ;;
-    both-new-wins)
-      echo "$sibling" > "$home/.config/mnemosyne/root"
-      echo "$tmp/old/agent-home" > "$home/.config/agent-home/root"
-      ;;
-  esac
-  ln -s "$tmp/old/agent-home/global/AGENTS.md" "$home/.codex/AGENTS.md"
-  output=$(HOME="$home" DOTFILES="$dotfiles" sh -c '. "$DOTFILES/mnemosyne/resolve.sh"; . "$DOTFILES/mnemosyne/omarchy-links.sh"; mnemosyne_omarchy_links "$1"' sh "$sibling" < /dev/null 2>&1)
-  check "owner ($names): link moved to the owning clone" "$(readlink "$home/.codex/AGENTS.md")" "$sibling/global/AGENTS.md"
-  rm -rf "$tmp/old"
-done
+# the owner lookup in omarchy-links reads the alias file: a link into a clone moves when the alias names the current clone
 fresh
 git clone -q "$upstream" "$sibling"
-git clone -q "$upstream" "$tmp/old/agent-home"
+git clone -q "$upstream" "$tmp/old/mnemosyne-old"
 mkdir -p "$home/.config/mnemosyne" "$home/.codex"
-echo "$tmp/old/agent-home" > "$home/.config/mnemosyne/root"
-ln -s "$tmp/old/agent-home/global/AGENTS.md" "$home/.codex/AGENTS.md"
+echo "$sibling" > "$home/.config/mnemosyne/root"
+ln -s "$tmp/old/mnemosyne-old/global/AGENTS.md" "$home/.codex/AGENTS.md"
+output=$(HOME="$home" DOTFILES="$dotfiles" sh -c '. "$DOTFILES/mnemosyne/resolve.sh"; . "$DOTFILES/mnemosyne/omarchy-links.sh"; mnemosyne_omarchy_links "$1"' sh "$sibling" < /dev/null 2>&1)
+check "owner (alias names the current clone): link moved to the owning clone" "$(readlink "$home/.codex/AGENTS.md")" "$sibling/global/AGENTS.md"
+rm -rf "$tmp/old"
+fresh
+git clone -q "$upstream" "$sibling"
+git clone -q "$upstream" "$tmp/old/mnemosyne-old"
+mkdir -p "$home/.config/mnemosyne" "$home/.codex"
+echo "$tmp/old/mnemosyne-old" > "$home/.config/mnemosyne/root"
+ln -s "$tmp/old/mnemosyne-old/global/AGENTS.md" "$home/.codex/AGENTS.md"
 HOME="$home" DOTFILES="$dotfiles" sh -c '. "$DOTFILES/mnemosyne/resolve.sh"; . "$DOTFILES/mnemosyne/omarchy-links.sh"; mnemosyne_omarchy_links "$1"' sh "$sibling" < /dev/null > /dev/null 2>&1
-check "owner (other clone): link stays" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/agent-home/global/AGENTS.md"
+check "owner (other clone): link stays" "$(readlink "$home/.codex/AGENTS.md")" "$tmp/old/mnemosyne-old/global/AGENTS.md"
 rm -rf "$tmp/old"
 
-# ---- cc after a pull that moved HEAD: a renamed repo gets its installer run (log captured), an old
-# one does not. A stub tmux keeps cc from launching anything.
+# ---- cc after a pull that moved HEAD: the clone's installer runs (log captured), not when nothing
+# was pulled. A stub tmux keeps cc from launching anything.
 if command -v zsh > /dev/null
 then
   run_cc_log() {
@@ -891,47 +613,40 @@ then
   }
   cc_machine() {
     fresh
-    renamed_upstream
     git clone -q "$upstream" "$sibling"
     : > "$INSTALL_LOG"
   }
 
   cc_machine
-  publish_rename
+  publish cc-install
   run_cc_log
-  check "cc renamed: pulled" "$(head_of "$sibling")" "$(head_of "$upstream")"
-  check "cc renamed: installer ran once, from the clone" "$(installed)" "$sibling"
-  has "cc renamed: success line" "$output" "$sibling installed"
-  check "cc renamed: clone not moved" "$(test -e "$work/agent-home" && echo yes)" ""
+  check "cc pull: pulled" "$(head_of "$sibling")" "$(head_of "$upstream")"
+  check "cc pull: installer ran once, from the clone" "$(installed)" "$sibling"
+  has "cc pull: success line" "$output" "$sibling installed"
 
   run_cc_log
-  check "cc renamed up to date: installer not run again" "$(installed)" "$sibling"
-  lacks "cc renamed up to date: no install line" "$output" "installed"
-
-  cc_machine
-  publish_n old-content
-  run_cc_log
-  check "cc old content: pulled" "$(head_of "$sibling")" "$(head_of "$upstream")"
-  check "cc old content: installer not run" "$(installed)" ""
-  lacks "cc old content: no install line" "$output" "installed"
+  check "cc up to date: installer not run again" "$(installed)" "$sibling"
+  lacks "cc up to date: no install line" "$output" "installed"
 
   cc_machine
-  publish_rename
-  printf '#!/usr/bin/env bash\necho boom\nexit 1\n' > "$tmp/seedn/install.sh"
-  push_n failing-install
+  cp "$seed/install.sh" "$tmp/seed-install.sh"
+  printf '#!/usr/bin/env bash\necho boom\nexit 1\n' > "$seed/install.sh"
+  publish failing-install
   run_cc_log
   check "cc failing install: pulled" "$(head_of "$sibling")" "$(head_of "$upstream")"
   has "cc failing install: warning names the log" "$output" "$tmp/cctmp/mnemosyne-cc-install.log"
   has "cc failing install: log holds the output" "$(cat "$tmp/cctmp/mnemosyne-cc-install.log")" boom
   check "cc failing install: cc went on to the launch" "$status" 1
+  cp "$tmp/seed-install.sh" "$seed/install.sh"
+  publish restore-install
 fi
 
-# ---- system/places.zsh: both variables exported to the one clone, ~mn and ~ah, no helper left behind
+# ---- system/places.zsh: MNEMOSYNE_HOME exported to the one clone, ~mn, KB, no helper left behind
 if command -v zsh > /dev/null
 then
   run_places() {
-    output=$(env -u MNEMOSYNE_HOME -u AGENT_HOME -u KB -u KB_PRIVATE "$@" HOME="$home" DOTFILES="$dotfiles" PROJECTS="$tmp/projects" \
-      zsh -f -c 'source "$DOTFILES/system/places.zsh"; dirs=(~mn ~ah); print -r -- "$MNEMOSYNE_HOME|$AGENT_HOME|$KB|${dirs[1]}|${dirs[2]}|$(print -l ${(k)functions} | grep -c "^mnemosyne_")"' < /dev/null 2>&1)
+    output=$(env -u MNEMOSYNE_HOME -u KB -u KB_PRIVATE "$@" HOME="$home" DOTFILES="$dotfiles" PROJECTS="$tmp/projects" \
+      zsh -f -c 'source "$DOTFILES/system/places.zsh"; dirs=(~mn); print -r -- "$MNEMOSYNE_HOME|$KB|${dirs[1]}|$(print -l ${(k)functions} | grep -c "^mnemosyne_")"' < /dev/null 2>&1)
   }
   fresh
   mkdir -p "$dotfiles/system" "$tmp/projects" "$tmp/chosen/kb"
@@ -939,13 +654,16 @@ then
   git clone -q "$upstream" "$sibling"
 
   run_places
-  check "places: both exported to the resolved clone, ~mn, ~ah, KB, no helper left" "$output" "$sibling|$sibling|$sibling/kb|$sibling|$sibling|0"
+  check "places: exported to the resolved clone, ~mn, KB, no helper left" "$output" "$sibling|$sibling/kb|$sibling|0"
 
-  run_places AGENT_HOME="$tmp/chosen"
-  check "places: AGENT_HOME only: MNEMOSYNE_HOME equals it" "$output" "$tmp/chosen|$tmp/chosen|$tmp/chosen/kb|$tmp/chosen|$tmp/chosen|0"
+  git clone -q "$upstream" "$tmp/aliased"
+  mkdir -p "$home/.config/mnemosyne"
+  echo "$tmp/aliased" > "$home/.config/mnemosyne/root"
+  run_places
+  check "places: the alias file names the clone" "$output" "$tmp/aliased|$tmp/aliased/kb|$tmp/aliased|0"
 
-  run_places MNEMOSYNE_HOME="$tmp/chosen" AGENT_HOME="$sibling"
-  check "places: MNEMOSYNE_HOME wins" "$output" "$tmp/chosen|$tmp/chosen|$tmp/chosen/kb|$tmp/chosen|$tmp/chosen|0"
+  run_places MNEMOSYNE_HOME="$tmp/chosen"
+  check "places: MNEMOSYNE_HOME already set wins" "$output" "$tmp/chosen|$tmp/chosen/kb|$tmp/chosen|0"
 else
   echo "note: zsh not installed, system/places.zsh cases skipped"
 fi

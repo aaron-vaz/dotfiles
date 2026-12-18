@@ -16,11 +16,6 @@ then
     echo "\033[00;32m──›\033[0m updating mnemosyne"
     if git -C "$mnemosyne" pull --ff-only
     then
-      # a clone that now has the renamed content moves to the mnemosyne name
-      . "$DOTFILES/mnemosyne/rename.sh"
-      mnemosyne_migrate_clone "$mnemosyne"
-      # shellcheck disable=SC2154 # set by mnemosyne_migrate_clone (rename.sh)
-      mnemosyne="$mnemosyne_migrated_clone"
       # Omarchy may have relinked the harnesses or added skills since
       . "$DOTFILES/mnemosyne/omarchy-links.sh"
       mnemosyne_omarchy_links "$mnemosyne"

@@ -22,7 +22,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
 | agent config, KB, hooks, evals | the Mnemosyne repo (next to this repo, on every machine), not this repo: read its `AGENTS.md` |
-| where mnemosyne gets cloned, or the `mnemosyne/` module | [docs/agents/install.md](docs/agents/install.md) "Where mnemosyne is cloned", runbooks "Install mnemosyne on a new machine", "Migrate a machine from ~/.agents" and "Move a machine to the mnemosyne name" in [docs/agents/runbooks.md](docs/agents/runbooks.md) |
+| where mnemosyne gets cloned, or the `mnemosyne/` module | [docs/agents/install.md](docs/agents/install.md) "Where mnemosyne is cloned", runbooks "Install mnemosyne on a new machine" and "Migrate a machine from ~/.agents" in [docs/agents/runbooks.md](docs/agents/runbooks.md) |
 
 ## Always
 
@@ -41,7 +41,7 @@ claude/, opencode/ # shell glue only (cc, oc launchers, aliases); the config is 
 docs/agents/       # the topic docs above
 ```
 
-The **global** agent instructions, hooks, skills and KB live in the Mnemosyne repo next to this one (`~/.config/mnemosyne/home` points at it, and the legacy `~/.config/agent-home/home` until the renamed repo's installer runs), not here. `system/places.zsh` exports `MNEMOSYNE_HOME` (and `AGENT_HOME`, the same value, during the transition) and the named dir `~mn` for it; `~ah` is a legacy alias kept until a later cleanup. Editing them changes how every agent session on the machine behaves, so only touch them when asked to.
+The **global** agent instructions, hooks, skills and KB live in the Mnemosyne repo next to this one (`~/.config/mnemosyne/home` points at it), not here. `system/places.zsh` exports `MNEMOSYNE_HOME` and the named dir `~mn` for it. Editing them changes how every agent session on the machine behaves, so only touch them when asked to.
 
 ## Commits
 

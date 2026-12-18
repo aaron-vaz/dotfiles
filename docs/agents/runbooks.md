@@ -101,16 +101,6 @@ For a machine whose mnemosyne install comes from a clone at `~/.agents` (the old
 
 Pitfalls: a `~/.agents` in the old dotfiles layout (the KB inside it, no `.git`) is not migrated by the module: follow Mnemosyne's runbook "Move an existing ~/.agents install to the new location" (`cutover.sh`).
 
-## Move a machine to the mnemosyne name
-
-For a machine whose Mnemosyne clone is still at `<parent>/agent-home`. Run `up` twice: the first run pulls dotfiles and exits, the second runs the module and the clone migration (see [install.md](install.md), "Where mnemosyne is cloned"). The migration runs only once the clone's `.claude-plugin/marketplace.json` names `mnemosyne`.
-
-1. `up`, then `up` again.
-2. Verify: `ls -l <parent>/agent-home` shows a link to `mnemosyne`. `git -C <parent>/mnemosyne remote get-url origin` ends in `mnemosyne.git`. `cat ~/.config/mnemosyne/root` prints `<parent>/mnemosyne`. A `WARN` in the output means a skip: a `<parent>/mnemosyne` that already exists, or uncommitted changes in the clone. Fix that and run `up` again.
-3. Rollback: `rm <parent>/agent-home` (the link), then `mv <parent>/mnemosyne <parent>/agent-home`, and set the remote back with `git -C <parent>/agent-home remote set-url origin <old-url>` if you want it.
-
-Pitfalls: a clone in a custom dir (`MNEMOSYNE_DIR` or `AGENT_HOME_DIR`) is not moved: rename it yourself. The old URL redirects on GitHub, so a clone with the old remote keeps working.
-
 ## Add a module
 
 Rules for what `install.sh`, `update.sh` and the zsh files must do are in [modules.md](modules.md). The steps:

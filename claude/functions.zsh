@@ -69,9 +69,8 @@ cc() {
       echo "🔄 $mnemosyne_clone: $behind update(s) available — pulling..." >&2
       if git -C "$mnemosyne_clone" pull --ff-only --quiet 2>/dev/null; then
         echo "✓ $mnemosyne_clone updated" >&2
-        # the pulled repo has the renamed content: let its installer relink (never moves the clone, bin/up does)
-        if [[ "$(git -C "$mnemosyne_clone" rev-parse HEAD 2>/dev/null)" != "$head_before" ]] \
-          && mnemosyne_is_renamed "$mnemosyne_clone"; then
+        # the pull moved HEAD: let the clone's installer relink
+        if [[ "$(git -C "$mnemosyne_clone" rev-parse HEAD 2>/dev/null)" != "$head_before" ]]; then
           local install_log="${TMPDIR:-/tmp}/mnemosyne-cc-install.log"
           if bash "$mnemosyne_clone/install.sh" > "$install_log" 2>&1; then
             echo "✓ $mnemosyne_clone installed" >&2
@@ -84,7 +83,7 @@ cc() {
       fi
     fi
   fi
-  unfunction mnemosyne_is_clone mnemosyne_is_renamed mnemosyne_alias_root mnemosyne_sibling_dir mnemosyne_resolve 2>/dev/null
+  unfunction mnemosyne_is_clone mnemosyne_alias_root mnemosyne_sibling_dir mnemosyne_resolve 2>/dev/null
 
   local base_name
   base_name=$(basename "$(pwd)" | sed 's/[^a-zA-Z0-9_-]/_/g')

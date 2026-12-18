@@ -2,23 +2,19 @@
 #
 # Installs mnemosyne (agent config, KB, hooks, evals) and runs its installer, which
 # links Claude Code and OpenCode to it. The config itself lives in
-# the mnemosyne repo (MNEMOSYNE_URL names where it is cloned from; the legacy AGENT_HOME_URL
-# still works), not in this repo.
+# the mnemosyne repo (MNEMOSYNE_URL names where it is cloned from), not in this repo.
 #
 # One rule on every machine: mnemosyne is cloned next to this checkout
 # (~/Code/shell/mnemosyne for ~/Code/shell/dotfiles), never into ~/.agents, which is left
-# alone (Omarchy and work laptops keep their own files there). MNEMOSYNE_DIR (legacy
-# AGENT_HOME_DIR), an absolute path outside this repo, names another place. A clone still
-# named agent-home beside this checkout is used, and moved to mnemosyne once it has the
-# renamed content (mnemosyne/rename.sh).
+# alone (Omarchy and work laptops keep their own files there). MNEMOSYNE_DIR, an
+# absolute path outside this repo, names another place.
 #
 # An existing clone is fast-forwarded. A clone goes to a temporary name first, so a failed
 # one leaves nothing behind. A path that holds something else is never touched.
 #
 # A machine whose install still comes from another clone (the alias file
-# ~/.config/mnemosyne/root, else the legacy ~/.config/agent-home/root, names one, or ~/.agents
-# is a clone) is moved over: the new clone's installer runs with --adopt. The old clone is
-# never deleted.
+# ~/.config/mnemosyne/root names one, or ~/.agents is a clone) is moved over: the new
+# clone's installer runs with --adopt. The old clone is never deleted.
 
 set -e
 
@@ -31,12 +27,8 @@ warn () {
 }
 
 . "$DOTFILES/mnemosyne/resolve.sh"
-. "$DOTFILES/mnemosyne/rename.sh"
 
-url="${MNEMOSYNE_URL:-${AGENT_HOME_URL:-git@github.com:aaron-vaz/mnemosyne.git}}"
-
-# set by install_at when it fast-forwarded an existing clone
-updated=""
+url="${MNEMOSYNE_URL:-git@github.com:aaron-vaz/mnemosyne.git}"
 
 # a path with `..` and symlinks resolved as far as it exists
 real_path () {
@@ -66,12 +58,7 @@ install_at () {
   if mnemosyne_is_clone "$1"
   then
     info "updating mnemosyne at $1"
-    if git -C "$1" pull --ff-only
-    then
-      updated=1
-    else
-      warn "could not fast-forward $1, installing what is there"
-    fi
+    git -C "$1" pull --ff-only || warn "could not fast-forward $1, installing what is there"
   elif [ -e "$1" ] || [ -L "$1" ]
   then
     warn "$1 exists and is not a mnemosyne clone, nothing done"
@@ -106,10 +93,6 @@ if [ -n "${MNEMOSYNE_DIR:-}" ]
 then
   dir_var=MNEMOSYNE_DIR
   dir_value="$MNEMOSYNE_DIR"
-elif [ -n "${AGENT_HOME_DIR:-}" ]
-then
-  dir_var=AGENT_HOME_DIR
-  dir_value="$AGENT_HOME_DIR"
 fi
 
 if [ -n "$dir_var" ]
@@ -137,14 +120,6 @@ else
 fi
 
 install_at "$target"
-
-# a clone with the renamed content moves to the mnemosyne name; carry on with its new path
-if [ -n "$updated" ]
-then
-  mnemosyne_migrate_clone "$target"
-  # shellcheck disable=SC2154 # set by mnemosyne_migrate_clone (rename.sh)
-  target="$mnemosyne_migrated_clone"
-fi
 
 # Omarchy may have pointed harness links at its own ~/.agents/AGENTS.md: fix them before
 # the installer links the harnesses. Links into an old clone move here only when this clone
