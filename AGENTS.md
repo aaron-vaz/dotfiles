@@ -19,7 +19,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | a repeatable task: add a package, a Mac app, a module, a new machine | [docs/agents/runbooks.md](docs/agents/runbooks.md) |
 | changing Omarchy Hyprland settings (`omarchy/`) | [omarchy/AGENTS.md](omarchy/AGENTS.md) |
 | changing `arch/` or `docker/` | [arch/AGENTS.md](arch/AGENTS.md), [docker/AGENTS.md](docker/AGENTS.md) |
-| handing a brief to an agent on a remote machine (`bin/remote-session`, `remote-session/`) | "Hand a brief to an agent on the remote Mac" in [docs/agents/runbooks.md](docs/agents/runbooks.md), then `bash remote-session/test.sh` |
+| handing a brief, or a follow-up brief to the open session, to an agent on a remote machine (`bin/remote-session`, `remote-session/`) | "Hand a brief to an agent on the remote Mac" in [docs/agents/runbooks.md](docs/agents/runbooks.md), then `bash remote-session/test.sh` |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
 | agent config, KB, hooks, evals | the Mnemosyne repo (next to this repo, on every machine), not this repo: read its `AGENTS.md` |

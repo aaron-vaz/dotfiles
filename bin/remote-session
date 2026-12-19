@@ -18,6 +18,7 @@ usage() {
   cat <<'EOF'
 usage: remote-session start --repo NAME --brief FILE [--slug S] [--base origin/main]
                             [--agent NAME] [--agent-cmd 'CMD'] [--detach]
+       remote-session send ID --brief FILE [--force]
        remote-session list
        remote-session attach ID
        remote-session clean ID
@@ -25,13 +26,17 @@ usage: remote-session start --repo NAME --brief FILE [--slug S] [--base origin/m
 start   copies FILE to the remote machine, creates a worktree of the repo NAME there on a new
         branch session/ID from --base, starts the agent in tmux (session rs-ID) and prints the
         access line. ID is <slug or repo>-<UTC yyyymmddHHMMSS>, printed alone on stdout.
+send    copies FILE to the remote machine under a new name and types one line naming it into the
+        running tmux session rs-ID: a follow-up brief for an agent that is already open. Only for
+        the tui adapter. Refuses when ID is unknown, the tmux session is gone or the pane is not idle
+        at its prompt (--force skips that last check only). The remote brief path is printed on stdout.
 list    shows the remote sessions and worktrees.
 attach  attaches your terminal to the tmux session rs-ID (works for every agent).
 clean   removes the worktree and local branch of ID, only when no tmux session runs, the worktree
         is clean and every commit of the branch is on a remote branch.
 
---agent      adapter in remote-session/adapters: claude (default; Remote Control, you get a URL)
-             or tui (any terminal agent; attaches unless --detach). Env REMOTE_SESSION_AGENT.
+--agent      adapter in remote-session/adapters: tui (default; any terminal agent; attaches unless
+             --detach) or claude (Remote Control, you get a URL). Env REMOTE_SESSION_AGENT.
 --agent-cmd  command line for the tui adapter, the first prompt is added as its final argument.
              Env REMOTE_SESSION_AGENT_CMD.
 
@@ -151,8 +156,48 @@ attach() {
   command ssh -t -o ConnectTimeout=10 "$RS_HOST" "PATH=/opt/homebrew/bin:\$HOME/.local/bin:\$PATH tmux attach -t '=rs-$1'"
 }
 
+# $1 is the local file, $2 the file name under the remote briefs directory.
+stage_brief() {
+  # set -C (noclobber): a name that exists is a brief of a live session (an id or a second in the same second); it is never overwritten.
+  rs_ssh "umask 077; mkdir -p \"\$HOME/.remote-session/briefs\" && set -C && cat > \"\$HOME/.remote-session/briefs/$2\"" <"$1" ||
+    fail "could not copy the brief to $RS_HOST (a brief named $2 may exist already: wait a second and retry)"
+}
+
+cmd_send() {
+  local id='' brief='' force=0
+  [ $# -ge 1 ] || usage_error "usage: remote-session send ID --brief FILE [--force]"
+  id=$1
+  shift
+  valid_id "$id" || usage_error "invalid id '$id'"
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --force) force=1; shift; continue ;;
+      --brief) [ $# -ge 2 ] || usage_error "missing value for $1"; brief=$2; shift 2 ;;
+      *) usage_error "unknown option $1" ;;
+    esac
+  done
+
+  require_config
+  [ -n "$brief" ] || usage_error "--brief is required"
+  [ -s "$brief" ] || usage_error "brief '$brief' is missing or empty"
+  resolve_host
+
+  local name out
+  name=$id-$(date -u +%Y%m%d%H%M%S).md
+  stage_brief "$brief" "$name"
+  if [ "$force" -eq 1 ]; then
+    out=$(remote_run '' send --id "$id" --brief-name "$name" --force yes) || exit 1
+  else
+    out=$(remote_run '' send --id "$id" --brief-name "$name") || exit 1
+  fi
+
+  echo "sent: the agent in rs-$id was told to read the brief (watch it with: remote-session attach $id)" >&2
+  echo "$out"
+}
+
 cmd_start() {
-  local repo='' brief='' slug='' base=origin/main detach=0 agent=${REMOTE_SESSION_AGENT:-claude}
+  local repo='' brief='' slug='' base=origin/main detach=0 agent=${REMOTE_SESSION_AGENT:-tui}
   local agent_cmd=${REMOTE_SESSION_AGENT_CMD:-} agent_cmd_given=0
 
   while [ $# -gt 0 ]; do
@@ -183,6 +228,7 @@ cmd_start() {
   [ -f "$root/remote-session/adapters/$agent.sh" ] || usage_error "no adapter '$agent' in remote-session/adapters"
   [ -s "$brief" ] || usage_error "brief '$brief' is missing or empty"
   [ "$agent" = tui ] || [ "$agent_cmd_given" -eq 0 ] || usage_error "--agent-cmd is only for the tui adapter"
+  [ "$agent" != tui ] || [ -n "$agent_cmd" ] || usage_error "tui adapter needs an agent command: set REMOTE_SESSION_AGENT_CMD or pass --agent-cmd"
   resolve_host
 
   local id agent_arg=''
@@ -191,8 +237,7 @@ cmd_start() {
     agent_arg=$(printf '%s' "$agent_cmd" | base64 | tr -d '\n')
   fi
 
-  rs_ssh "umask 077; mkdir -p \"\$HOME/.remote-session/briefs\" && cat > \"\$HOME/.remote-session/briefs/$id.md\"" <"$brief" ||
-    fail "could not copy the brief to $RS_HOST"
+  stage_brief "$brief" "$id.md"
 
   local out
   if [ -n "$agent_arg" ]; then
@@ -227,6 +272,7 @@ main() {
   case $cmd in
     '' | -h | --help | help) usage ;;
     start) cmd_start "$@" ;;
+    send) cmd_send "$@" ;;
     list)
       require_config
       resolve_host

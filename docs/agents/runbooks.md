@@ -217,17 +217,24 @@ Rules and skips are in [modules.md](modules.md) ("Services and groups") and [doc
 3. Start:
 
    ```sh
-   remote-session start --repo <repo-dir-name> --brief <file> [--slug <s>] [--base origin/main] [--agent claude|tui] [--detach]
+   remote-session start --repo <repo-dir-name> --brief <file> [--slug <s>] [--base origin/main] [--agent tui|claude] [--agent-cmd 'CMD'] [--detach]
    ```
 
    stdout is the id (`<slug or repo>-<UTC yyyymmddHHMMSS>`); stderr is the access line. The remote side runs `git fetch origin` in the main checkout and nothing else there, then `git worktree add --no-track -b session/<id> $HOME/.remote-session/worktrees/<id> <base>`. The brief copy sits in `$HOME/.remote-session/briefs/<id>.md`, outside the repo. The tmux session is `rs-<id>`, started in the worktree under `caffeinate -i` when it exists.
 4. Get in:
-   - `claude` adapter (default, `REMOTE_SESSION_AGENT` or `--agent`): the session is `claude remote-control --spawn=session --name <id> --permission-mode auto`. A new worktree is an untrusted folder: when the pane shows "Trust this folder?" the access line says so instead of a URL. Run `remote-session attach <id>`, answer it yourself (the script never does), and detach; the URL then shows in the pane. Open the printed URL, or the session in the Claude app, and paste the printed first-prompt line if the session does not start with a prompt. The client does not attach.
-   - `tui` adapter: runs `REMOTE_SESSION_AGENT_CMD` (or `--agent-cmd`) with the first prompt as its final argument, then attaches your terminal unless `--detach`. The tmux prefix and `d` detach and leave the agent running.
+   - `claude` adapter (`--agent claude` or `REMOTE_SESSION_AGENT=claude`; `tui` is the default): the session is `claude remote-control --spawn=session --name <id> --permission-mode auto`. A new worktree is an untrusted folder: when the pane shows "Trust this folder?" the access line says so instead of a URL. Run `remote-session attach <id>`, answer it yourself (the script never does), and detach; the URL then shows in the pane. Open the printed URL, or the session in the Claude app, and paste the printed first-prompt line if the session does not start with a prompt. The client does not attach.
+   - `tui` adapter (default): runs `REMOTE_SESSION_AGENT_CMD` (or `--agent-cmd`) with the first prompt as its final argument, then attaches your terminal unless `--detach`. Without an agent command `start` is refused on the client (exit 2, before any ssh) and leaves nothing behind. The tmux prefix and `d` detach and leave the agent running.
    - Any adapter: `remote-session attach <id>` attaches to the tmux session.
-5. `remote-session list` shows the `rs-*` sessions and worktrees.
-6. When the work is merged or abandoned: end the agent (`/exit`, or `tmux kill-session -t =rs-<id>` on the remote), then `remote-session clean <id>`. It refuses while the tmux session runs, while the worktree has changes or untracked files, and while the branch has commits that are on no remote branch (`git branch -r --contains`). Otherwise it removes the worktree and the local branch (never a remote-tracking branch) and prunes. The brief copy stays.
-7. Test the tool itself: `bash remote-session/test.sh`.
+5. A follow-up brief goes to the session that is already open, not to a new worktree and not through hand-written ssh commands (`tui` adapter only):
+
+   ```sh
+   remote-session send <id> --brief <file> [--force]
+   ```
+
+   It copies the file to `$HOME/.remote-session/briefs/<id>-<UTC yyyymmddHHMMSS>.md` (the first brief stays, same permissions as `start`), then runs `tmux send-keys` on `rs-<id>`: `C-u` (clears a typed draft), one line naming the copied brief and saying that the session runs local commands, not ssh, then `Enter`. stdout is the remote brief path, stderr a short note. It refuses, exit 1 and a message, when the id is unknown, the tmux session is not running, the session runs the `claude` adapter, or the pane is not idle: idle means the last 8 non-blank lines of the visible pane hold an input prompt line (`>` or `❯`) and the visible pane shows no `esc to interrupt`, `Esc to cancel` or `Enter to confirm` marker and no numbered choice (`❯ 1.`) on a prompt line. `--force` skips only the idle check. A refused send leaves no copied brief, and a brief name or an id that exists is never overwritten (two sends in the same second: the second is refused, retry after a second). A session with no adapter record (started before `send` existed) counts as `claude` when its launcher `run/<id>.sh` runs `claude remote-control`; otherwise `send` refuses and says to write the adapter name into `$HOME/.remote-session/meta/<id>.adapter` on the remote machine, and `--force` does not skip that. The brief states the budget, the handoff and report paths and whether git writes are allowed; it says what to read, the session does the work. Read the report file afterwards: the tool sends nothing headless and polls nothing.
+6. `remote-session list` shows the `rs-*` sessions and worktrees.
+7. When the work is merged or abandoned: end the agent (`/exit`, or `tmux kill-session -t =rs-<id>` on the remote), then `remote-session clean <id>`. It refuses while the tmux session runs, while the worktree has changes or untracked files, and while the branch has commits that are on no remote branch (`git branch -r --contains`). Otherwise it removes the worktree and the local branch (never a remote-tracking branch) and prunes. The brief copy stays.
+8. Test the tool itself: `bash remote-session/test.sh`.
 
 Pitfalls: the remote non-interactive PATH lacks the package manager and `~/.local/bin`; `remote.sh` and the launcher export them. The remote login shell may be zsh, so every value that reaches ssh is validated first (repo name `[A-Za-z0-9_-]`, slug `[a-z0-9-]`, no dots or slashes) and the agent command travels base64-encoded. The remote script runs under bash 3.2. A fresh worktree path may show a workspace-trust dialog in the agent; answer it yourself, the tool never does. If the remote main checkout is dirty, nothing touches it: the worktree comes from the fetched `--base`.
 
