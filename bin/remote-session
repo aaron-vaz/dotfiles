@@ -1,0 +1,250 @@
+#!/usr/bin/env bash
+#
+# Hand a brief to an agent on a remote machine: copy the brief there, make a fresh git worktree of
+# a repo, start the agent in tmux in it, and tell you how to get in. See docs/agents/runbooks.md.
+set -euo pipefail
+
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd)
+
+usage() {
+  cat <<'EOF'
+usage: remote-session start --repo NAME --brief FILE [--slug S] [--base origin/main]
+                            [--agent NAME] [--agent-cmd 'CMD'] [--detach]
+       remote-session list
+       remote-session attach ID
+       remote-session clean ID
+
+start   copies FILE to the remote machine, creates a worktree of the repo NAME there on a new
+        branch session/ID from --base, starts the agent in tmux (session rs-ID) and prints the
+        access line. ID is <slug or repo>-<UTC yyyymmddHHMMSS>, printed alone on stdout.
+list    shows the remote sessions and worktrees.
+attach  attaches your terminal to the tmux session rs-ID (works for every agent).
+clean   removes the worktree and local branch of ID, only when no tmux session runs, the worktree
+        is clean and every commit of the branch is on a remote branch.
+
+--agent      adapter in remote-session/adapters: claude (default; Remote Control, you get a URL)
+             or tui (any terminal agent; attaches unless --detach). Env REMOTE_SESSION_AGENT.
+--agent-cmd  command line for the tui adapter, the first prompt is added as its final argument.
+             Env REMOTE_SESSION_AGENT_CMD.
+
+Environment (set it in ~/.localrc):
+  REMOTE_SESSION_HOST       user@host of the remote machine (a name is fine, it is tried first)
+  REMOTE_SESSION_HOST_FALLBACK  optional user@host used when REMOTE_SESSION_HOST cannot be reached
+                            (connect failures only: timeout, no route, refused, unresolvable)
+  REMOTE_SESSION_REPO_BASE  absolute path on that machine that holds the repo checkouts
+EOF
+}
+
+usage_error() {
+  echo "remote-session: $*" >&2
+  exit 2
+}
+
+fail() {
+  echo "remote-session: $*" >&2
+  exit 1
+}
+
+# user@host, both parts [A-Za-z0-9._-] and neither starting with a dash (it would read as an ssh option).
+valid_host() {
+  local part
+  case $1 in *@*) ;; *) return 1 ;; esac
+  for part in "${1%%@*}" "${1#*@}"; do
+    case $part in '' | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  done
+}
+
+require_config() {
+  [ -n "${REMOTE_SESSION_HOST:-}" ] || usage_error "REMOTE_SESSION_HOST is not set (user@host of the remote machine; set it in ~/.localrc)"
+  [ -n "${REMOTE_SESSION_REPO_BASE:-}" ] || usage_error "REMOTE_SESSION_REPO_BASE is not set (absolute path of the repo checkouts on the remote machine; set it in ~/.localrc)"
+  valid_host "$REMOTE_SESSION_HOST" || usage_error "REMOTE_SESSION_HOST must be user@host (letters, digits and . _ - only)"
+  [ -z "${REMOTE_SESSION_HOST_FALLBACK:-}" ] || valid_host "$REMOTE_SESSION_HOST_FALLBACK" ||
+    usage_error "REMOTE_SESSION_HOST_FALLBACK must be user@host (letters, digits and . _ - only)"
+  case $REMOTE_SESSION_REPO_BASE in
+    /*) ;;
+    *) usage_error "REMOTE_SESSION_REPO_BASE must be an absolute path" ;;
+  esac
+  case $REMOTE_SESSION_REPO_BASE in *..* | *[!A-Za-z0-9._/-]*) usage_error "REMOTE_SESSION_REPO_BASE may hold only letters, digits and . _ / -" ;; esac
+}
+
+# Same rules as remote.sh: the remote shell is zsh, so every value that reaches it is validated first.
+valid_repo() {
+  case $1 in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_-]*) return 1 ;; esac
+}
+
+valid_slug() {
+  case $1 in '' | [!a-z0-9]* | *[!a-z0-9-]*) return 1 ;; esac
+}
+
+valid_id() {
+  local ts=${1##*-}
+  case $ts in '' | *[!0-9]*) return 1 ;; esac
+  [ "${#ts}" -eq 14 ] || return 1
+  [ "$1" != "$ts" ] || return 1
+  valid_slug "${1%-*}"
+}
+
+valid_ref() {
+  case $1 in '' | -* | *..* | *[!A-Za-z0-9._/-]*) return 1 ;; esac
+}
+
+# The host every ssh call of this invocation uses; resolve_host sets it.
+RS_HOST=''
+
+# Only a failure to reach the machine may fall through to the fallback: a host key or auth failure on
+# the primary must stay visible, or a wrong key would silently move the session to another machine.
+connect_failure() {
+  case $1 in
+    *'timed out'* | *'No route'* | *'Connection refused'* | *'Could not resolve'* | *'Network is unreachable'* | *'Host is down'*) return 0 ;;
+  esac
+  return 1
+}
+
+# Probes the primary host once; without a fallback there is no probe and the single attempt stays as it was.
+resolve_host() {
+  RS_HOST=$REMOTE_SESSION_HOST
+  [ -n "${REMOTE_SESSION_HOST_FALLBACK:-}" ] || return 0
+
+  local err rc=0 fallback_err fallback_rc=0
+  err=$(LC_ALL=C command ssh -o BatchMode=yes -o ConnectTimeout=4 "$REMOTE_SESSION_HOST" true 2>&1 </dev/null) || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  err=${err//$'\r'/}
+  if [ "$rc" -ne 255 ] || ! connect_failure "$err"; then
+    fail "$REMOTE_SESSION_HOST: $err"
+  fi
+
+  fallback_err=$(LC_ALL=C command ssh -o BatchMode=yes -o ConnectTimeout=4 "$REMOTE_SESSION_HOST_FALLBACK" true 2>&1 </dev/null) || fallback_rc=$?
+  fallback_err=${fallback_err//$'\r'/}
+  [ "$fallback_rc" -eq 0 ] || fail "no host answered. $REMOTE_SESSION_HOST: $err; $REMOTE_SESSION_HOST_FALLBACK: $fallback_err"
+  RS_HOST=$REMOTE_SESSION_HOST_FALLBACK
+  echo "remote-session: $REMOTE_SESSION_HOST did not answer, using the fallback $RS_HOST" >&2
+}
+
+rs_ssh() {
+  command ssh -o BatchMode=yes -o ConnectTimeout=10 "$RS_HOST" "$@"
+}
+
+# $1 is the adapter to put in front of remote.sh, or empty.
+bundle() {
+  if [ -n "$1" ]; then
+    cat "$root/remote-session/adapters/$1.sh"
+    echo
+  fi
+  cat "$root/remote-session/remote.sh"
+}
+
+remote_run() {
+  local adapter=$1
+  shift
+  bundle "$adapter" | rs_ssh /bin/bash -s -- "$@"
+}
+
+attach() {
+  command ssh -t -o ConnectTimeout=10 "$RS_HOST" "PATH=/opt/homebrew/bin:\$HOME/.local/bin:\$PATH tmux attach -t '=rs-$1'"
+}
+
+cmd_start() {
+  local repo='' brief='' slug='' base=origin/main detach=0 agent=${REMOTE_SESSION_AGENT:-claude}
+  local agent_cmd=${REMOTE_SESSION_AGENT_CMD:-} agent_cmd_given=0
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --detach) detach=1; shift; continue ;;
+      --repo | --brief | --slug | --base | --agent | --agent-cmd) [ $# -ge 2 ] || usage_error "missing value for $1" ;;
+      *) usage_error "unknown option $1" ;;
+    esac
+    case $1 in
+      --repo) repo=$2 ;;
+      --brief) brief=$2 ;;
+      --slug) slug=$2 ;;
+      --base) base=$2 ;;
+      --agent) agent=$2 ;;
+      --agent-cmd) agent_cmd=$2; agent_cmd_given=1 ;;
+    esac
+    shift 2
+  done
+
+  require_config
+  [ -n "$repo" ] || usage_error "--repo is required"
+  [ -n "$brief" ] || usage_error "--brief is required"
+  valid_repo "$repo" || usage_error "invalid repo name '$repo' (letters, digits, - and _; no slash, no dots)"
+  [ -n "$slug" ] || slug=$(printf '%s' "$repo" | tr 'A-Z' 'a-z')
+  valid_slug "$slug" || usage_error "invalid slug '$slug' (lowercase letters, digits and -; pass --slug)"
+  valid_ref "$base" || usage_error "invalid base ref '$base'"
+  valid_slug "$agent" || usage_error "invalid agent name '$agent'"
+  [ -f "$root/remote-session/adapters/$agent.sh" ] || usage_error "no adapter '$agent' in remote-session/adapters"
+  [ -s "$brief" ] || usage_error "brief '$brief' is missing or empty"
+  [ "$agent" = tui ] || [ "$agent_cmd_given" -eq 0 ] || usage_error "--agent-cmd is only for the tui adapter"
+  resolve_host
+
+  local id agent_arg=''
+  id=$slug-$(date -u +%Y%m%d%H%M%S)
+  if [ -n "$agent_cmd" ]; then
+    agent_arg=$(printf '%s' "$agent_cmd" | base64 | tr -d '\n')
+  fi
+
+  rs_ssh "umask 077; mkdir -p \"\$HOME/.remote-session/briefs\" && cat > \"\$HOME/.remote-session/briefs/$id.md\"" <"$brief" ||
+    fail "could not copy the brief to $RS_HOST"
+
+  local out
+  if [ -n "$agent_arg" ]; then
+    out=$(remote_run "$agent" start --repo-base "$REMOTE_SESSION_REPO_BASE" --repo "$repo" --id "$id" --base "$base" \
+      --adapter "$agent" --agent-cmd-b64 "$agent_arg") || fail "start failed on $RS_HOST"
+  else
+    out=$(remote_run "$agent" start --repo-base "$REMOTE_SESSION_REPO_BASE" --repo "$repo" --id "$id" --base "$base" \
+      --adapter "$agent") || fail "start failed on $RS_HOST"
+  fi
+
+  local auto_attach=0 line
+  while IFS= read -r line; do
+    case $line in
+      'attach: yes') auto_attach=1 ;;
+      'attach: no') ;;
+      *) printf '%s\n' "$line" >&2 ;;
+    esac
+  done <<EOF
+$out
+EOF
+
+  echo "session: $id (attach any time with: remote-session attach $id)" >&2
+  echo "$id"
+  [ "$auto_attach" -eq 1 ] && [ "$detach" -eq 0 ] && attach "$id"
+  return 0
+}
+
+main() {
+  local cmd=${1:-}
+  [ $# -eq 0 ] || shift
+
+  case $cmd in
+    '' | -h | --help | help) usage ;;
+    start) cmd_start "$@" ;;
+    list)
+      require_config
+      resolve_host
+      remote_run '' list
+      ;;
+    attach | clean)
+      [ $# -eq 1 ] || usage_error "usage: remote-session $cmd ID"
+      valid_id "$1" || usage_error "invalid id '$1'"
+      require_config
+      resolve_host
+      if [ "$cmd" = attach ]; then
+        attach "$1"
+      else
+        remote_run '' clean --repo-base "$REMOTE_SESSION_REPO_BASE" --id "$1"
+      fi
+      ;;
+    *) usage_error "unknown command '$cmd' (see remote-session --help)" ;;
+  esac
+}
+
+main "$@"

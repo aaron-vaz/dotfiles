@@ -197,3 +197,77 @@ Linux and Omarchy:
 ## Change the docker module
 
 Rules and skips are in [modules.md](modules.md) ("Services and groups") and [docker/AGENTS.md](../../docker/AGENTS.md).
+
+## Hand a brief to an agent on the remote Mac
+
+`remote-session` copies a brief to the remote machine, makes a fresh git worktree of a repo there, starts an agent in tmux in it and tells you how to get in. It starts nothing headless and polls nothing: you stay present. Nothing is installed on the remote machine; `remote-session/remote.sh` and one adapter travel over ssh stdin.
+
+1. Once per machine, put the settings in `~/.localrc` (untracked; the repo is public, so they never go in a tracked file):
+
+   ```sh
+   export REMOTE_SESSION_HOST=<user>@<host>
+   export REMOTE_SESSION_REPO_BASE=<absolute path of the repo checkouts on the remote machine>
+   export REMOTE_SESSION_HOST_FALLBACK=<user>@<ip>   # optional
+   ```
+
+   The remote machine has one address when it is plugged in (its `.local` name resolves to the wired address) and another on wifi (the name then still resolves to the dead wired address: "No route to host"), so set `REMOTE_SESSION_HOST` to the name and `REMOTE_SESSION_HOST_FALLBACK` to the wifi IP. Each invocation probes the name once (4 s), falls back only on a connect failure (timeout, no route, refused, unresolvable, host down; never on a host key or auth error), prints the fallback it chose to stderr and uses that one host for every ssh call. Both values must be `user@host` with only `A-Za-z0-9._-`.
+
+   Unset, `remote-session` exits 2 and names the variable. Key auth must work without a prompt: `ssh -o BatchMode=yes $REMOTE_SESSION_HOST true`. A key with a passphrase needs `ssh-add` first.
+2. Write the brief from the template below, in a file outside the repo.
+3. Start:
+
+   ```sh
+   remote-session start --repo <repo-dir-name> --brief <file> [--slug <s>] [--base origin/main] [--agent claude|tui] [--detach]
+   ```
+
+   stdout is the id (`<slug or repo>-<UTC yyyymmddHHMMSS>`); stderr is the access line. The remote side runs `git fetch origin` in the main checkout and nothing else there, then `git worktree add --no-track -b session/<id> $HOME/.remote-session/worktrees/<id> <base>`. The brief copy sits in `$HOME/.remote-session/briefs/<id>.md`, outside the repo. The tmux session is `rs-<id>`, started in the worktree under `caffeinate -i` when it exists.
+4. Get in:
+   - `claude` adapter (default, `REMOTE_SESSION_AGENT` or `--agent`): the session is `claude remote-control --spawn=session --name <id> --permission-mode auto`. A new worktree is an untrusted folder: when the pane shows "Trust this folder?" the access line says so instead of a URL. Run `remote-session attach <id>`, answer it yourself (the script never does), and detach; the URL then shows in the pane. Open the printed URL, or the session in the Claude app, and paste the printed first-prompt line if the session does not start with a prompt. The client does not attach.
+   - `tui` adapter: runs `REMOTE_SESSION_AGENT_CMD` (or `--agent-cmd`) with the first prompt as its final argument, then attaches your terminal unless `--detach`. The tmux prefix and `d` detach and leave the agent running.
+   - Any adapter: `remote-session attach <id>` attaches to the tmux session.
+5. `remote-session list` shows the `rs-*` sessions and worktrees.
+6. When the work is merged or abandoned: end the agent (`/exit`, or `tmux kill-session -t =rs-<id>` on the remote), then `remote-session clean <id>`. It refuses while the tmux session runs, while the worktree has changes or untracked files, and while the branch has commits that are on no remote branch (`git branch -r --contains`). Otherwise it removes the worktree and the local branch (never a remote-tracking branch) and prunes. The brief copy stays.
+7. Test the tool itself: `bash remote-session/test.sh`.
+
+Pitfalls: the remote non-interactive PATH lacks the package manager and `~/.local/bin`; `remote.sh` and the launcher export them. The remote login shell may be zsh, so every value that reaches ssh is validated first (repo name `[A-Za-z0-9_-]`, slug `[a-z0-9-]`, no dots or slashes) and the agent command travels base64-encoded. The remote script runs under bash 3.2. A fresh worktree path may show a workspace-trust dialog in the agent; answer it yourself, the tool never does. If the remote main checkout is dirty, nothing touches it: the worktree comes from the fetched `--base`.
+
+### Add an adapter
+
+An adapter is `remote-session/adapters/<name>.sh` (bash 3.2, shebang `#!/usr/bin/env bash` so CI lints it). The client puts the chosen adapter in front of `remote.sh` and sends both, so the adapter is sourced on the remote machine. It defines:
+
+- `adapter_command`: prints one simple command line (no pipes or `;`) that runs the agent. The launcher `cd`s to the worktree and `exec`s it. Input: `RS_ID`, `RS_WORKTREE`, `RS_BRIEF` (brief path), `RS_PROMPT` (file holding the one-line first prompt), `RS_AGENT_CMD` (the `--agent-cmd` text, empty if none). Return non-zero with a message on stderr to refuse.
+- `adapter_access`: prints how to get in after start (a URL, or an instruction). Receives the tmux session name (`rs-<id>`) as `$1`, so it can read the pane with `tmux capture-pane -p -J -t "=$1:"`.
+- `ADAPTER_AUTO_ATTACH=1` when the client should attach after start (a plain terminal agent), else `0`.
+
+Select it with `--agent <name>` or `REMOTE_SESSION_AGENT`. Add a case to `remote-session/test.sh`.
+
+### Brief template
+
+```markdown
+# Brief: <short title>
+
+## Goal
+<One paragraph: what changes for the user, and what is out of scope.>
+
+## Context and contract
+- API: <paths, request and response DTOs, error codes; link to the API repo change>
+- Shared client: <branch and commit SHA to build against>
+- OpenSpec change: <change name>
+
+## Screens, states, edge cases
+<Per screen: entry points, loading, empty, error, offline, permission and feature-flag states, edge cases.>
+
+## Copy keys
+<Message keys with their text per locale.>
+
+## Acceptance checks and how to verify in the simulator
+<Numbered checks, each with the steps to run in the simulator and the expected result.>
+
+## Constraints
+- Work only in this worktree, on this branch. Do not touch other worktrees or the main checkout.
+- Small commits. No push, PR or merge unless asked.
+
+## Report back
+- What was verified, and how (commands, simulator steps).
+- Decisions the other platform must copy (names, states, copy, edge-case behaviour).
+```

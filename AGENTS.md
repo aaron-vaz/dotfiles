@@ -19,6 +19,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | a repeatable task: add a package, a Mac app, a module, a new machine | [docs/agents/runbooks.md](docs/agents/runbooks.md) |
 | changing Omarchy Hyprland settings (`omarchy/`) | [omarchy/AGENTS.md](omarchy/AGENTS.md) |
 | changing `arch/` or `docker/` | [arch/AGENTS.md](arch/AGENTS.md), [docker/AGENTS.md](docker/AGENTS.md) |
+| handing a brief to an agent on a remote machine (`bin/remote-session`, `remote-session/`) | "Hand a brief to an agent on the remote Mac" in [docs/agents/runbooks.md](docs/agents/runbooks.md), then `bash remote-session/test.sh` |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
 | agent config, KB, hooks, evals | the Mnemosyne repo (next to this repo, on every machine), not this repo: read its `AGENTS.md` |
@@ -36,6 +37,7 @@ install            # entry point: picks modules, runs <module>/install.sh, then 
 bin/               # on PATH; bin/up updates everything, bin/dot runs install
 functions/         # zsh functions and completions, autoloaded
 <module>/          # one per tool, e.g. gh/, pyenv/, zsh/
+remote-session/    # remote half and adapters of bin/remote-session, sent over ssh (no install.sh: nothing to install)
 mnemosyne/         # clones the Mnemosyne repo next to this repo, never into ~/.agents, and runs its installer
 claude/, opencode/ # shell glue only (cc, oc launchers, aliases); the config is in Mnemosyne
 docs/agents/       # the topic docs above
