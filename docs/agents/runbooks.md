@@ -232,6 +232,8 @@ Rules and skips are in [modules.md](modules.md) ("Services and groups") and [doc
    ```
 
    It copies the file to `$HOME/.remote-session/briefs/<id>-<UTC yyyymmddHHMMSS>.md` (the first brief stays, same permissions as `start`), then runs `tmux send-keys` on `rs-<id>`: `C-u` (clears a typed draft), one line naming the copied brief and saying that the session runs local commands, not ssh, then `Enter`. stdout is the remote brief path, stderr a short note. It refuses, exit 1 and a message, when the id is unknown, the tmux session is not running, the session runs the `claude` adapter, or the pane is not idle: idle means the last 8 non-blank lines of the visible pane hold an input prompt line (`>` or `❯`) and the visible pane shows no `esc to interrupt`, `Esc to cancel` or `Enter to confirm` marker and no numbered choice (`❯ 1.`) on a prompt line. `--force` skips only the idle check. A refused send leaves no copied brief, and a brief name or an id that exists is never overwritten (two sends in the same second: the second is refused, retry after a second). A session with no adapter record (started before `send` existed) counts as `claude` when its launcher `run/<id>.sh` runs `claude remote-control`; otherwise `send` refuses and says to write the adapter name into `$HOME/.remote-session/meta/<id>.adapter` on the remote machine, and `--force` does not skip that. The brief states the budget, the handoff and report paths and whether git writes are allowed; it says what to read, the session does the work. Read the report file afterwards: the tool sends nothing headless and polls nothing.
+
+   A brief that needs a backend names it. The coordinating agent starts it on its machine, makes it reachable from the remote machine (for a simulator that means its own loopback, so a tunnel started from the coordinating machine), coordinates the test run, checks the server state itself afterwards and stops what it started.
 6. `remote-session list` shows the `rs-*` sessions and worktrees.
 7. When the work is merged or abandoned: end the agent (`/exit`, or `tmux kill-session -t =rs-<id>` on the remote), then `remote-session clean <id>`. It refuses while the tmux session runs, while the worktree has changes or untracked files, and while the branch has commits that are on no remote branch (`git branch -r --contains`). Otherwise it removes the worktree and the local branch (never a remote-tracking branch) and prunes. The brief copy stays.
 8. Test the tool itself: `bash remote-session/test.sh`.
@@ -270,6 +272,12 @@ Select it with `--agent <name>` or `REMOTE_SESSION_AGENT`. Add a case to `remote
 ## Acceptance checks and how to verify in the simulator
 <Numbered checks, each with the steps to run in the simulator and the expected result.>
 
+## Backend
+Either "None: use fixtures, previews and unit tests." or the backend the session tests against: base URL, the test accounts, the exact server state each acceptance check needs. The coordinating agent runs the backend on its own machine, tells the session where it is and verifies the results itself. The session starts no backend and asks the coordinating agent when the backend misbehaves.
+
+## Screenshots (required for every Android or iOS UI change)
+Capture each changed screen and state from the running app, in every locale the change touches. Look at every image before reporting. Save them under a named folder next to the report, full size, named <screen>-<locale>.png, and list the file names with one line on what each shows. Never fake a screenshot: say which screen cannot be reached and why.
+
 ## Constraints
 - Work only in this worktree, on this branch. Do not touch other worktrees or the main checkout.
 - Small commits. No push, PR or merge unless asked.
@@ -277,4 +285,6 @@ Select it with `--agent <name>` or `REMOTE_SESSION_AGENT`. Add a case to `remote
 ## Report back
 - What was verified, and how (commands, simulator steps).
 - Decisions the other platform must copy (names, states, copy, edge-case behaviour).
+- The screenshot list.
+- The backend state the checks ran against (if any).
 ```
