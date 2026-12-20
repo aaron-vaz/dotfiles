@@ -129,6 +129,8 @@ Pitfall: `homebrew` always runs first and the rest run alphabetically. A module 
 
 ## Add an Omarchy setting
 
+Hyprland setting (Lua):
+
 1. Read Omarchy's defaults in `/usr/share/omarchy/default/hypr/` first. Never edit them.
 2. Put one `.lua` file per setting in `omarchy/hypr/`. Use `o.rebind` for a key that Omarchy already binds. The link makes the file live at once, so no reinstall is needed.
 3. Validate. `hyprctl reload` prints `ok`, and `hyprctl configerrors` must print nothing:
@@ -145,7 +147,20 @@ On a new machine, or after `omarchy refresh hyprland` drops the loader, run:
 ./install --only omarchy --no-update
 ```
 
-Pitfall: machine-specific values (monitor connector names, per-host settings) stay out of the repo, which is public. Keep them in `~/.config/hypr/` or an extension.
+Shell setting (`shell.json`, for example the idle times):
+
+1. Find the key in Omarchy's defaults, `$OMARCHY_PATH/config/omarchy/shell.json`. Never edit that file.
+2. Put one JSON fragment per setting in `omarchy/shell/`, holding only that key and nested like `shell.json`: `omarchy/shell/idle.json` is `{"idle": {"screensaver": 600, "lock": 1200}}`, pretty-printed with 2 spaces.
+3. Apply it. The merge runs at install time, not live:
+
+   ```sh
+   ./install --only omarchy --no-update
+   ```
+
+4. Verify: `jq .idle ~/.config/omarchy/shell.json` prints the new values. A second install prints no `merging` line and leaves the file as it is.
+5. Commit as `feat(omarchy): ...`, staging only the fragment.
+
+Pitfall: machine-specific values (monitor connector names, per-host settings, and in `shell.json` the bar layout, plugins and dock pins) stay out of the repo, which is public. Keep them in `~/.config/hypr/`, an extension, or `shell.json` itself.
 
 ## Set up a new machine
 
