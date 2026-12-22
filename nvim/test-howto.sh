@@ -287,6 +287,11 @@ local function run()
         squash(table.concat(action, " ")) == squash(entry.home), table.concat(action, "|"))
     end
   end
+  for _, entry in ipairs(howto.static_entries()) do
+    if entry.title == "What is Command mode?" then
+      check("Command mode home say text", cheatsheet.home_spoken(entry) == "type :, then the command, then Enter", cheatsheet.home_spoken(entry))
+    end
+  end
   -- A command typed on the command line reads short in the home view; the search keeps the full text.
   local command_rows = 0
   for _, entry in ipairs(howto.static_entries()) do
@@ -296,7 +301,8 @@ local function run()
       check("home say-it for " .. entry.keys, cheatsheet.home_spoken(entry) == expected, cheatsheet.home_spoken(entry))
       local rendered, spans, columns = cheatsheet.render(howto.static_entries(), 150)
       for _, span in ipairs(spans) do
-        if span.entry == entry then
+        -- An explicit say text may be wider than the say column and wrap.
+        if span.entry == entry and not entry.say then
           local row = vim.fn.strcharpart(rendered[span.first], 4 + columns.keys, columns.say)
           check("home say column for " .. entry.keys .. " reads " .. expected, vim.trim(row) == expected, row)
           check("home row for " .. entry.keys .. " is one line at 150", span.first == span.last, span.last - span.first + 1)
