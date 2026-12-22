@@ -3,6 +3,8 @@
 # Run it after any change to nvim/config/lua/howto/ or nvim/config/lua/plugins/howto.lua:
 #   bash nvim/test-howto.sh
 # Exits non-zero when a check fails. The first run may be slow while plugins load.
+# Neovim runs with -i NONE (no ShaDa file is read or written) and under timeout, so a Lua syntax error
+# cannot hang it.
 
 set -u
 
@@ -72,6 +74,13 @@ local function run()
     { "<C-s>", "Ctrl+s" },
     { "<c-s>", "Ctrl+s" },
     { "<A-j>", "Alt+j" },
+    { "<A-J>", "Alt+Shift+j" },
+    { "<C-J>", "Ctrl+j" },
+    { "<ScrollWheelUp>", "scroll wheel up" },
+    { "<Nop>", "Nop (does nothing)" },
+    { "<k0>", "keypad 0" },
+    { "<Foo>", "<Foo>" },
+    { "x<Foo>y", "x, then <Foo>, then y" },
     { "<M-j>", "Alt+j" },
     { "<S-h>", "Shift+h" },
     { "H", "Shift+h" },
@@ -137,13 +146,80 @@ local function run()
     source_text[kind] = table.concat(parts, "\n")
   end
 
+  -- Neo-tree: key -> the command the entry describes, as written in the neo-tree defaults or the
+  -- LazyVim extra. The key shown in the entry (a list of alternatives) is the table key.
+  local tree_commands = {
+    a = { a = "add" },
+    A = { A = "add_directory" },
+    r = { r = "rename" },
+    b = { b = "rename_basename" },
+    d = { d = "delete" },
+    T = { T = "trash" },
+    y = { y = "copy_to_clipboard" },
+    x = { x = "cut_to_clipboard" },
+    p = { p = "paste_from_clipboard" },
+    ["<C-r>"] = { ["<C-r>"] = "clear_clipboard" },
+    c = { c = "copy" },
+    m = { m = "move" },
+    ["<CR> / l"] = { ["<CR>"] = "open", l = "open" },
+    h = { h = "close_node" },
+    s = { s = "open_vsplit" },
+    S = { S = "open_split" },
+    t = { t = "open_tabnew" },
+    w = { w = "open_with_window_picker" },
+    P = { P = "toggle_preview" },
+    H = { H = "toggle_hidden" },
+    ["/"] = { ["/"] = "fuzzy_finder" },
+    ["."] = { ["."] = "set_root" },
+    ["<BS>"] = { ["<BS>"] = "navigate_up" },
+    ["]g / [g"] = { ["]g"] = "next_git_modified", ["[g"] = "prev_git_modified" },
+    z = { z = "close_all_nodes" },
+    R = { R = "refresh" },
+    ["< / >"] = { ["<"] = "prev_source", [">"] = "next_source" },
+    q = { q = "close_window" },
+    ["?"] = { ["?"] = "show_help" },
+  }
+  for _, entry in ipairs(entries) do
+    if entry.kind == "tree" then
+      -- Y and O are functions in the LazyVim extra: they are checked by their desc below.
+      check("tree entry " .. entry.title .. " has an expected command", tree_commands[entry.keys] ~= nil or entry.keys == "Y" or entry.keys == "O", entry.keys)
+    end
+  end
+  local tree_text = source_text.tree
+  check("tree Y copies the path", tree_text:find('["Y"] = {', 1, true) ~= nil and tree_text:find("Copy Path to Clipboard", 1, true) ~= nil)
+  check("tree O opens with the system app", tree_text:find('["O"] = {', 1, true) ~= nil and tree_text:find("Open with System Application", 1, true) ~= nil)
+  check("tree P is not a float", tree_text:find('["P"] = { "toggle_preview", config = { use_float = false } }', 1, true) ~= nil)
+
+  -- ":" entries must name a command that exists in this Neovim.
+  for _, entry in ipairs(entries) do
+    if entry.keys:sub(1, 1) == ":" and entry.keys ~= ":" then
+      local command = entry.keys:match("^:%%?(%a+)") or entry.keys:match("^:(!)")
+      check("command entry " .. entry.keys .. " has a command name", command ~= nil)
+      if command then
+        check("command :" .. command .. " exists for " .. entry.title, vim.fn.exists(":" .. command) > 0, command)
+      end
+    end
+  end
+
   for _, entry in ipairs(entries) do
     local skip = entry.needs and vim.fn.executable(entry.needs) == 0
     if not skip and entry.kind == "map" then
-      local mode = entry.mode:sub(1, 1)
       for _, alternative in ipairs(spell.alternatives(entry.keys)) do
-        local map = vim.fn.maparg(spell.expand_leaders(alternative), mode, false, true)
-        check("map " .. alternative .. " (" .. mode .. ") resolves for " .. entry.title, next(map) ~= nil)
+        for mode in entry.mode:gmatch(".") do
+          local map = vim.fn.maparg(spell.expand_leaders(alternative), mode, false, true)
+          check("map " .. alternative .. " (" .. mode .. ") resolves for " .. entry.title, next(map) ~= nil)
+        end
+      end
+    elseif not skip and entry.kind == "tree" and tree_commands[entry.keys] then
+      for alternative, command in pairs(tree_commands[entry.keys]) do
+        -- <C-r> and <c-r> are the same key; a and A are not.
+        local text = source_text.tree
+        if alternative:sub(1, 1) == "<" and #alternative > 1 then
+          text, alternative = text:lower(), alternative:lower()
+        end
+        local key = vim.pesc('["' .. alternative .. '"] = ')
+        local found = text:find(key .. '"' .. command .. '"') ~= nil or text:find(key .. '{%s*"' .. command .. '"') ~= nil
+        check("tree key " .. alternative .. " runs " .. command .. " for " .. entry.title, found)
       end
     elseif not skip and source_text[entry.kind] then
       for _, alternative in ipairs(spell.alternatives(entry.keys)) do
@@ -168,9 +244,18 @@ local function run()
   for _, section in ipairs(cheatsheet.sections()) do
     check("cheatsheet has section " .. section, text:find("## " .. section, 1, true) ~= nil)
   end
+  -- Wide enough that no action text wraps.
+  local wide_text = table.concat(cheatsheet.lines(howto.static_entries(), 400), "\n")
+  for _, width in ipairs({ 60, 86, 100, 140 }) do
+    local widest = 0
+    for _, line in ipairs(cheatsheet.lines(howto.static_entries(), width)) do
+      widest = math.max(widest, vim.fn.strdisplaywidth(line))
+    end
+    check("cheatsheet lines fit " .. width .. " columns", widest <= width, widest)
+  end
   for _, entry in ipairs(howto.static_entries()) do
     if entry.home then
-      check("cheatsheet shows " .. entry.title, text:find(entry.home, 1, true) ~= nil)
+      check("cheatsheet shows " .. entry.title, wide_text:find(entry.home, 1, true) ~= nil)
     end
   end
 
@@ -200,6 +285,25 @@ local function run()
   end
   check("live keymaps are listed", live_count > 20, live_count)
   check("hand-written entries win over live keymaps", clash == nil, clash)
+  -- <leader>ff has a described LazyVim map and a hand-written entry: only the entry may be listed.
+  local ff = vim.fn.maparg(spell.expand_leaders("<leader>ff"), "n", false, true)
+  check("<leader>ff has a described live map", (ff.desc or "") ~= "", ff.desc)
+  local ff_items = 0
+  for _, item in ipairs(items) do
+    if item.entry and item.entry.keys == "<leader>ff" then
+      ff_items = ff_items + 1
+      check("<leader>ff is the hand-written entry", item.entry.source == "entry", item.entry.source)
+    end
+  end
+  check("<leader>ff is listed once", ff_items == 1, ff_items)
+
+  -- The preview and Enter agree: "Press Enter" shows exactly when Enter has keys to run.
+  for _, item in ipairs(items) do
+    if item.entry then
+      local says_enter = item.preview.text:find("Press Enter to close the search and run these keys.", 1, true) ~= nil
+      check("preview matches Enter for " .. item.title, says_enter == (item.run ~= nil), tostring(item.run))
+    end
+  end
 
   -- 6. Home view opens and closes
   local home_ok, home_err = pcall(howto.home)
@@ -215,6 +319,26 @@ local function run()
     check("q closes home", howto.home_win() == nil)
   end
 
+  -- The home view fits the window at several editor widths, 100 columns among them.
+  local columns = vim.o.columns
+  for _, width in ipairs({ 80, 100, 140 }) do
+    vim.o.columns = width
+    check("editor is " .. width .. " columns wide", vim.o.columns == width, vim.o.columns)
+    howto.home()
+    local narrow = howto.home_win()
+    check("home opens at " .. width .. " columns", narrow ~= nil)
+    if narrow then
+      local window_width = vim.api.nvim_win_get_width(narrow.win)
+      local widest = 0
+      for _, line in ipairs(vim.api.nvim_buf_get_lines(narrow.buf, 0, -1, false)) do
+        widest = math.max(widest, vim.fn.strdisplaywidth(line))
+      end
+      check("home fits at " .. width .. " columns", widest <= window_width, widest .. " > " .. window_width)
+      howto.close()
+    end
+  end
+  vim.o.columns = columns
+
   -- 7. The picker opens with more than 150 items and closes
   local search_ok, search_err = pcall(howto.search)
   check("search opens", search_ok, search_err)
@@ -226,6 +350,21 @@ local function run()
   check("picker is open", picker ~= nil)
   if picker then
     check("picker has more than 150 items", picker:count() > 150, picker:count())
+    -- The way home is Alt+c in the input (Insert and Normal) and in the list. Ctrl+h stays Backspace.
+    for _, mode in ipairs({ "i", "n" }) do
+      local map = vim.api.nvim_buf_call(picker.input.win.buf, function()
+        return vim.fn.maparg("<a-c>", mode, false, true)
+      end)
+      check("Alt+c is mapped in the input (" .. mode .. ")", next(map) ~= nil)
+    end
+    local list_map = vim.api.nvim_buf_call(picker.list.win.buf, function()
+      return vim.fn.maparg("<a-c>", "n", false, true)
+    end)
+    check("Alt+c is mapped in the list", next(list_map) ~= nil)
+    local backspace = vim.api.nvim_buf_call(picker.input.win.buf, function()
+      return vim.fn.maparg("<c-h>", "i")
+    end)
+    check("Ctrl+h is not mapped in the input (Insert)", backspace == "", backspace)
     picker:close()
     local closed = vim.wait(2000, function()
       return #(Snacks.picker.get() or {}) == 0
@@ -263,6 +402,44 @@ local function run()
       return vim.wo.wrap ~= wrap_before
     end, 50))
   end
+
+  -- 8b. A map that exists only in the buffer of the user (LSP and gitsigns keys are like this):
+  -- Enter runs it in the window and the buffer the search started from, even when picker.main
+  -- is another window.
+  local other_win = vim.api.nvim_get_current_win()
+  vim.cmd("vnew")
+  local scratch_win = vim.api.nvim_get_current_win()
+  local scratch = vim.api.nvim_get_current_buf()
+  local ran_in
+  vim.keymap.set("n", "gd", function()
+    ran_in = { buf = vim.api.nvim_get_current_buf(), win = vim.api.nvim_get_current_win() }
+  end, { buffer = scratch })
+  check("gd is not a global map", vim.api.nvim_buf_call(vim.api.nvim_create_buf(false, true), function()
+    return vim.fn.maparg("gd", "n")
+  end) == "")
+  local local_item = find_item("Go to the definition")
+  check("buffer-local map entry is runnable in its buffer", local_item and local_item.run == "gd")
+  howto.search()
+  local local_picker
+  vim.wait(3000, function()
+    local_picker = (Snacks.picker.get() or {})[1]
+    return local_picker ~= nil and local_picker:count() > 150
+  end, 50)
+  check("picker for the buffer-local test is open", local_picker ~= nil)
+  if local_picker and local_item then
+    local_picker.main = other_win
+    local_picker.opts.confirm(local_picker, local_item)
+    check("Enter closes the picker (buffer-local)", vim.wait(2000, function()
+      return #(Snacks.picker.get() or {}) == 0
+    end, 50))
+    vim.api.nvim_feedkeys("", "mx", false)
+    check("Enter on a buffer-local map runs it", vim.wait(3000, function()
+      return ran_in ~= nil
+    end, 50))
+    check("the map ran in the buffer of the user", ran_in ~= nil and ran_in.buf == scratch, vim.inspect(ran_in))
+    check("the map ran in the window of the user", ran_in ~= nil and ran_in.win == scratch_win, vim.inspect(ran_in))
+  end
+  vim.cmd("only")
 
   -- 9. / in the home view opens the search, the way home returns to the home view
   howto.home()
@@ -335,7 +512,7 @@ vim.api.nvim_create_autocmd("VimEnter", {
 })
 LUA
 
-HOWTO_CONFIG="$here/config" nvim --headless -c "luafile $work/test.lua"
+HOWTO_CONFIG="$here/config" timeout 300 nvim -i NONE --headless -c "luafile $work/test.lua"
 status=$?
 echo
 exit "$status"

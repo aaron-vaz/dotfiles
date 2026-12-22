@@ -3,9 +3,10 @@
 -- Row: { title, keys, explanation, <options> }. Options:
 --   al    search aliases, separated by ";"
 --   home  text for the cheatsheet line; an entry without it appears only in the search
---   kind  "map" (a real map in Normal mode, the test checks it with maparg),
---         "lsp" | "git" | "tree" (buffer-local, the test greps the plugin source for the key),
---         "vim" (built in to Vim, the default, not checked)
+--   kind  "map" (a real map in each mode of the entry, the test checks it with maparg),
+--         "lsp" | "git" (buffer-local, the test greps the plugin source for the key),
+--         "tree" (Neo-tree key: add the expected command to tree_commands in test-howto.sh),
+--         "vim" (built in to Vim, the default; ":" entries are checked with exists(":cmd"))
 --   mode  Vim mode letters, default "n"
 --   say   spelled-out text when the automatic spelling would not read well
 --   run   false: Enter in the search must not run these keys
@@ -57,14 +58,14 @@ add("File tree", "tree", {
 	{ "Copy the file path to the clipboard", "Y", "Press Shift+y on a file in the tree. The full path goes into the system clipboard.", al = "yank path;copy path;path", home = "Copy the full path" },
 	{ "Open a file with the system app", "O", "Press Shift+o in the tree. The file opens with your desktop default app (for example an image viewer).", al = "xdg-open;external;default app", home = "Open with the system app" },
 	{ "Open a file or a folder in the tree", "<CR> / l", "Enter or l opens the file under the cursor. On a folder it expands it. Press h to close a folder again.", al = "open file;expand folder;enter folder", home = "Open the file / expand the folder" },
-	{ "Close a folder in the tree", "h", "Folds the open folder under the cursor. On a file, it moves to the parent folder.", al = "collapse folder;fold" },
+	{ "Close a folder in the tree", "h", "Folds the open folder under the cursor. On a file, it closes the folder that holds the file and moves the cursor to that folder.", al = "collapse folder;fold" },
 	{ "Open a file in a vertical split from the tree", "s", "Press s on a file. It opens in a new window to the right.", al = "vsplit;side by side" },
 	{ "Open a file in a horizontal split from the tree", "S", "Press Shift+s on a file. It opens in a new window below.", al = "split;below" },
 	{ "Open a file in a new tab from the tree", "t", "Press t on a file. It opens in a new tab page.", al = "tab" },
 	{ "Open a file in a window you pick", "w", "Press w on a file. Letters appear on your windows. Press the letter of the window that should show the file.", al = "window picker" },
-	{ "Preview a file from the tree", "P", "Press Shift+p to show a floating preview of the file. Press it again, or move away, to close it.", al = "peek;look at file" },
+	{ "Preview a file from the tree", "P", "Press Shift+p to show a preview of the file in a normal window, not a floating one. Press it again to close it.", al = "peek;look at file" },
 	{ "Show hidden files in the tree", "H", "Press Shift+h in the tree to show or hide dotfiles and ignored files.", al = "dotfiles;gitignored;toggle hidden", home = "Show or hide hidden files" },
-	{ "Search for a file in the tree", "/", "Press / in the tree and type part of a name. The tree shows only matches. Press Enter to keep the filter, Escape to stop.", al = "filter tree;find in tree;fuzzy", home = "Filter the tree by name" },
+	{ "Search for a file in the tree", "/", "Press / in the tree and type part of a name. The tree shows only matches. Enter clears the filter and opens the file under the cursor. Shift+Enter keeps the filter and returns to the tree. Escape stops.", al = "filter tree;find in tree;fuzzy", home = "Filter the tree by name" },
 	{ "Make a folder the tree root", ".", "Press . on a folder to make it the root of the tree.", al = "set root;cd;change root", home = "Make this folder the root" },
 	{ "Go up one folder in the tree", "<BS>", "Press Backspace in the tree to move the root one folder up.", al = "parent folder;up;back", home = "Go up one folder" },
 	{ "Jump to the next git change in the tree", "]g / [g", "Moves the cursor to the next or previous file that has git changes.", al = "modified files;git changes", home = "Next / previous git change" },
@@ -90,14 +91,14 @@ add("Find and open", "map", {
 	{ "Search and replace in all files", "<leader>sr", "Opens the grug-far window. Type the search text and the replacement. It shows the matches, and the help line at the top of the window lists the keys to apply them.", mode = "nx", al = "replace in project;find and replace;sed;refactor", home = "Search and replace in the project" },
 	{ "Reopen the last search", "<leader>sR", "Brings back the last picker with your query and the position in the list.", al = "resume;last picker;again", home = "Resume the last picker" },
 	{ "Search the keymaps", "<leader>sk", "Lists every key Neovim knows. Type to filter. Enter runs the highlighted key.", al = "find key;which key;shortcuts;bindings", home = "Search all keymaps" },
-	{ "Create a new empty file (buffer)", "<leader>fn", "Opens an empty buffer. Save it with Ctrl+s. Neovim asks for a name, or use :w name.txt.", al = "new buffer;new file;scratch;untitled", home = "New empty buffer" },
+	{ "Create a new empty file (buffer)", "<leader>fn", "Opens an empty buffer with no name. Save it with :w name.txt. Ctrl+s works only after the file has a name: on a new buffer it gives the error E32, no file name.", al = "new buffer;new file;scratch;untitled", home = "New empty buffer" },
 	{ "Open a config file", "<leader>fc", "The file picker, but it lists the files of your Neovim config.", al = "nvim config;settings;edit config" },
-	{ "Find in command history", "<leader>:", "Lists the commands you typed before. Enter runs the one you pick.", al = "command history;previous commands" },
+	{ "Find in command history", "<leader>:", "Lists the commands you typed before. Enter puts the one you pick on the command line. Press Enter again to run it.", al = "command history;previous commands" },
 	{ "Search lines in the current file", "<leader>sb", "Lists every line of the current buffer. Type to filter, Enter jumps to the line.", al = "find in file;lines;buffer lines", home = "Search lines in this file" },
 	{ "Find a symbol in the file (function, class)", "<leader>ss", "Lists the functions, classes and variables of the file, from the language server. Needs a language server for the file.", kind = "lsp", al = "outline;symbols;functions" },
 	{ "Show all diagnostics (errors and warnings)", "<leader>sd", "Lists every error and warning in the project in a picker.", al = "errors;warnings;problems" },
 	{ "Search the marks", "<leader>sm", "Lists your marks (set with m and a letter). Enter jumps to the mark.", al = "bookmarks;marks" },
-	{ "Search the registers", "<leader>s\"", "Lists what is in the registers (copies, deletes). Enter pastes the entry.", al = "clipboard history;yank history;registers" },
+	{ "Search the registers", "<leader>s\"", "Lists what is in the registers (copies, deletes). Enter copies the entry into the default register (the system clipboard here), so p pastes it. It does not paste by itself.", al = "clipboard history;yank history;registers" },
 	{ "Show the jump list", "<leader>sj", "Lists the places you jumped from. Enter takes you back there.", al = "jumps;history;back" },
 	{ "Show the undo history", "<leader>su", "Opens the undo tree as a picker. Pick a point to go back to it.", al = "undotree;history;revert" },
 	{ "Open a terminal", "<leader>ft", "Opens a floating terminal in the project root. Press Ctrl+/ to hide it.", al = "shell;console;command line;term" },
@@ -208,14 +209,13 @@ add("Toggles", "map", {
 
 add("Get help", "map", {
 	{ "Find out how to do something in Neovim", "<leader>h", "Opens this guide. The home view lists the daily keys. Press / to search by words, for example 'new file'.", al = "help;cheatsheet;how do i;learn;tutorial;guide;howto", home = "This cheatsheet. Press / inside it to search", run = false },
-	{ "Show what a key does (which-key popup)", "<leader>", "Press Space and wait one second. A popup lists the next key and what it does. Press a letter to go in, Backspace to go one level up, Escape to close.", kind = "vim", al = "which key;popup;menu;what keys;explore;discover", home = "Press Space and wait: a menu shows the next keys", run = false },
+	{ "Show what a key does (which-key popup)", "<leader>", "Press Space and wait a moment (0.2 seconds). A popup lists the next key and what it does. Press a letter to go in, Backspace to go one level up, Escape to close.", kind = "vim", al = "which key;popup;menu;what keys;explore;discover", home = "Press Space and wait: a menu shows the next keys", run = false },
 	{ "Show the keys for the current buffer", "<leader>?", "Opens the which-key popup with the keys that work in the current file or window, for example the keys of the tree.", al = "local keys;buffer keymaps;what can i press", home = "Show the keys that work here" },
 	{ "Search the Neovim help pages", "<leader>sh", "Opens a picker with every help page. Press Enter to read it. Press q to close the help window.", al = "documentation;manual;docs;vim help;:help", home = "Search the help pages" },
-	{ "Search all commands", "<leader>sC", "Lists every command that starts with a colon, for example :Lazy. Enter runs it.", al = "commands;ex commands;colon", home = "Search all : commands" },
+	{ "Search all commands", "<leader>sC", "Lists every command that starts with a colon, for example :Lazy. Enter puts it on the command line. Press Enter again to run it.", al = "commands;ex commands;colon", home = "Search all : commands" },
 	{ "Find out what a key is mapped to", ":verbose nmap <leader>ff", "Type the command with the key you want. It prints what the key does and which file set it. Use imap for Insert mode and vmap for Visual mode.", kind = "vim", al = "who set this key;find mapping;key conflict;where is key defined", home = "Find where a key is defined" },
 	{ "Check the health of the setup", ":checkhealth", "Runs the health checks of Neovim and its plugins and lists what is missing or wrong.", kind = "vim", al = "health;doctor;diagnose;broken;something wrong", home = "Check the setup for problems" },
 	{ "Read the help for a word", ":help word", "Replace word with a topic, for example :help registers. Use the Tab key to complete names.", kind = "vim", al = "manual;docs;vim help" },
-	{ "Open the tutorial", ":Tutor", "Starts a short interactive lesson of Vim basics. It takes about 30 minutes.", kind = "vim", al = "learn vim;vimtutor;lesson;training" },
 	{ "Look up a plugin spec in the config", "<leader>sp", "Lists the plugins and jumps to their spec. Use it to see how a plugin is set up.", al = "plugin spec;plugin config;where is plugin" },
 })
 
@@ -233,7 +233,7 @@ add("Moving around", "vim", {
 	{ "Jump back to where you were", "<C-o> / <C-i>", "Ctrl+o goes to the previous place in the jump list. Ctrl+i goes forward. They work like back and forward in a browser.", al = "back;forward;jump list;previous location" },
 	{ "Open the file under the cursor", "gf", "Opens the file whose name is under the cursor, for example in an import or a path.", al = "open path;follow path;goto file" },
 	{ "Open the link under the cursor", "gx", "Opens the URL or file under the cursor with the system app.", al = "open url;browser;link" },
-	{ "Go to the last edit", "gi", "Goes to the place where you last left Insert mode and starts Insert mode.", al = "last insert;resume typing" },
+	{ "Go to where you last typed", "gi", "Goes to the place where you last left Insert mode and starts Insert mode again.", al = "last insert;resume typing" },
 })
 
 add("Modes", "vim", {
@@ -289,7 +289,7 @@ add("Folds and files", "vim", {
 	{ "Open all folds", "zR", "Opens every fold in the file.", al = "unfold all;expand all" },
 	{ "Close all folds", "zM", "Closes every fold in the file.", al = "fold all;collapse all" },
 	{ "Save the file", ":w", "Writes the file to disk. Ctrl+s does the same in this config.", al = "write;save" },
-	{ "Save and quit", ":wq", "Writes the file and closes the window. ZZ does the same. :x writes only if the file changed.", al = "write quit;save exit;exit" },
+	{ "Save and quit", ":wq", "Writes the file and closes the window. :x does the same but writes only if the file changed. ZZ works like :x.", al = "write quit;save exit;exit" },
 	{ "Quit without saving", ":q!", "Closes the window and throws away unsaved changes. ZQ does the same.", al = "discard;force quit;exit without saving;abandon" },
 	{ "Close the window", ":q", "Closes the current window. It stops if the file has unsaved changes.", al = "quit;close;exit" },
 	{ "Save all files", ":wa", "Writes every changed buffer.", al = "write all;save everything" },

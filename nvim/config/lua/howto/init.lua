@@ -86,9 +86,11 @@ local function code(text)
 end
 
 --- The keys that Enter feeds for an entry, or nil when Enter only shows the explanation.
+--- Buffer-local maps (LSP, gitsigns) exist only in the buffer of the user, so pass that buffer.
 ---@param entry table
+---@param buf? number buffer to look the map up in, default: the current buffer
 ---@return string?
-function M.runnable(entry)
+function M.runnable(entry, buf)
 	if entry.run == false or not (entry.mode or ""):find("n", 1, true) then
 		return nil
 	end
@@ -99,15 +101,17 @@ function M.runnable(entry)
 	if not keys or keys == "" or keys:find(" / ", 1, true) or keys:sub(1, 1) == ":" then
 		return nil
 	end
-	if vim.fn.maparg(spell.expand_leaders(keys), "n") == "" then
-		return nil
-	end
-	return keys
+	local lhs = spell.expand_leaders(keys)
+	local mapped = vim.api.nvim_buf_call(buf or 0, function()
+		return vim.fn.maparg(lhs, "n") ~= ""
+	end)
+	return mapped and keys or nil
 end
 
 ---@param entry table
+---@param run string? the keys Enter feeds, see M.runnable
 ---@return string
-local function preview_markdown(entry)
+local function preview_markdown(entry, run)
 	local lines = { "# " .. entry.title, "" }
 	if entry.section then
 		lines[#lines + 1] = "- **Section:** " .. entry.section
@@ -127,7 +131,7 @@ local function preview_markdown(entry)
 		vim.list_extend(lines, wrap("Also found by: " .. table.concat(entry.aliases, ", "), WRAP_WIDTH))
 	end
 	lines[#lines + 1] = ""
-	if M.runnable(entry) then
+	if run then
 		lines[#lines + 1] = "Press Enter to close the search and run these keys."
 	else
 		lines[#lines + 1] = "Enter does nothing here: this entry is an explanation."
@@ -135,9 +139,12 @@ local function preview_markdown(entry)
 	return table.concat(lines, "\n")
 end
 
+--- The keys are looked up once, in the buffer of the user, and used for the preview and for Enter.
 ---@param entry table
+---@param buf number the buffer the search was opened from
 ---@return table
-local function picker_item(entry)
+local function picker_item(entry, buf)
+	local run = M.runnable(entry, buf)
 	return {
 		text = table.concat({
 			entry.title,
@@ -149,13 +156,16 @@ local function picker_item(entry)
 		}, " "),
 		title = entry.title,
 		entry = entry,
-		preview = { text = preview_markdown(entry), ft = "markdown", loc = false },
+		run = run,
+		preview = { text = preview_markdown(entry, run), ft = "markdown", loc = false },
 	}
 end
 
 --- Every searchable item: the way back home, hand-written entries, the glossary and live keymaps.
+---@param buf? number the buffer the search was opened from, default: the current buffer
 ---@return table[]
-function M.items()
+function M.items(buf)
+	buf = buf or vim.api.nvim_get_current_buf()
 	local static = M.static_entries()
 	local covered = {}
 	for _, entry in ipairs(static) do
@@ -174,14 +184,14 @@ function M.items()
 			title = "Cheatsheet (home)",
 			go_home = true,
 			preview = {
-				text = "# Cheatsheet (home)\n\nPress Enter to go back to the cheatsheet.\nCtrl+h in the search does the same.",
+				text = "# Cheatsheet (home)\n\nPress Enter to go back to the cheatsheet.\nAlt+c in the search does the same.",
 				ft = "markdown",
 				loc = false,
 			},
 		},
 	}
 	for _, entry in ipairs(static) do
-		items[#items + 1] = picker_item(entry)
+		items[#items + 1] = picker_item(entry, buf)
 	end
 	for _, live in ipairs(require("howto.live").items(covered)) do
 		items[#items + 1] = picker_item({
@@ -198,7 +208,7 @@ function M.items()
 				.. ". To see which file set it, type :verbose map "
 				.. live.keys
 				.. " in Normal mode.",
-		})
+		}, buf)
 	end
 	return items
 end
@@ -224,9 +234,31 @@ local function format(item)
 	}
 end
 
+--- Close the picker, go back to the window of the user and feed the keys there.
+--- picker.main can be another window (when the search starts in Neo-tree, say), and a
+--- buffer-local map only exists in the window and buffer the search was opened from.
+---@param picker snacks.Picker
+---@param origin { win: number, buf: number }
+---@param keys string
+local function run_keys(picker, origin, keys)
+	picker:norm(function()
+		picker:close()
+		local win = origin.win
+		if not (vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == origin.buf) then
+			win = vim.fn.win_findbuf(origin.buf)[1]
+		end
+		if win then
+			vim.api.nvim_set_current_win(win)
+		end
+		local feed = vim.keycode(spell.expand_leaders(keys))
+		vim.api.nvim_feedkeys(feed, "mt", false)
+	end)
+end
+
 ---@param picker snacks.Picker
 ---@param item table?
-local function confirm(picker, item)
+---@param origin { win: number, buf: number }
+local function confirm(picker, item, origin)
 	if not item then
 		return
 	end
@@ -237,25 +269,23 @@ local function confirm(picker, item)
 		end)
 		return
 	end
-	local keys = M.runnable(item.entry)
-	if not keys then
+	if not item.run then
 		return
 	end
-	picker:norm(function()
-		picker:close()
-		local feed = vim.keycode(spell.expand_leaders(keys))
-		vim.api.nvim_feedkeys(feed, "mt", false)
-	end)
+	run_keys(picker, origin, item.run)
 end
 
 --- Open the search picker.
 function M.search()
+	local origin = { win = vim.api.nvim_get_current_win(), buf = vim.api.nvim_get_current_buf() }
 	Snacks.picker.pick({
-		title = "How do I...?  Type to search.  Ctrl+h: cheatsheet",
-		items = M.items(),
+		title = "How do I...?  Type to search.  Alt+c: cheatsheet",
+		items = M.items(origin.buf),
 		format = format,
 		preview = "preview",
-		confirm = confirm,
+		confirm = function(picker, item)
+			confirm(picker, item, origin)
+		end,
 		actions = {
 			howto_home = function(picker)
 				picker:norm(function()
@@ -265,8 +295,8 @@ function M.search()
 			end,
 		},
 		win = {
-			input = { keys = { ["<c-h>"] = { "howto_home", mode = { "i", "n" } } } },
-			list = { keys = { ["<c-h>"] = "howto_home" } },
+			input = { keys = { ["<a-c>"] = { "howto_home", mode = { "i", "n" } } } },
+			list = { keys = { ["<a-c>"] = "howto_home" } },
 		},
 	})
 end
@@ -285,11 +315,17 @@ function M.home_win()
 	return home_win and home_win:valid() and home_win or nil
 end
 
+--- The width of the text in the home view: the float is 90% of the editor, minus the border and a margin.
+---@return number
+function M.home_text_width()
+	return math.floor(vim.o.columns * 0.9) - 4
+end
+
 --- Open the home view: the cheatsheet of day-to-day keys.
 function M.home()
 	M.close()
 	home_win = Snacks.win({
-		text = cheatsheet.lines(M.static_entries()),
+		text = cheatsheet.lines(M.static_entries(), M.home_text_width()),
 		ft = "markdown",
 		enter = true,
 		width = 0.9,

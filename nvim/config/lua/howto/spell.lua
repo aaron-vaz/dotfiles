@@ -27,11 +27,24 @@ local NAMED = {
 	bslash = "\\",
 	leftmouse = "left click",
 	["2-leftmouse"] = "double click",
+	rightmouse = "right click",
+	middlemouse = "middle click",
+	scrollwheelup = "scroll wheel up",
+	scrollwheeldown = "scroll wheel down",
+	scrollwheelleft = "scroll wheel left",
+	scrollwheelright = "scroll wheel right",
+	nop = "Nop (does nothing)",
+	kplus = "keypad +",
+	kminus = "keypad -",
+	kmultiply = "keypad *",
+	kdivide = "keypad /",
+	kenter = "keypad Enter",
+	kpoint = "keypad .",
 }
 
 local MODIFIERS = { c = "Ctrl", a = "Alt", m = "Alt", s = "Shift", d = "Cmd" }
 
---- Spell one <...> token, without the angle brackets. Returns nil when it is not key notation.
+--- Spell one <...> token, without the angle brackets. A name that is not known stays as one token.
 ---@param inner string
 ---@return string?
 local function spell_token(inner)
@@ -49,10 +62,18 @@ local function spell_token(inner)
 	if not name then
 		if #rest == 1 and #parts > 0 then
 			name = lower
+			-- <A-J> is Alt+Shift+j. <C-J> is the same key as <C-j>, so Ctrl keeps no Shift.
+			if rest:match("%u") and not vim.tbl_contains(parts, "Shift") and not vim.tbl_contains(parts, "Ctrl") then
+				parts[#parts + 1] = "Shift"
+			end
 		elseif lower:match("^f%d+$") then
 			name = rest:upper()
+		elseif lower:match("^k%d$") then
+			name = "keypad " .. lower:sub(2)
 		elseif #parts > 0 then
 			name = rest
+		elseif rest:match("^[%w_]+$") then
+			return "<" .. rest .. ">"
 		else
 			return nil
 		end

@@ -15,7 +15,9 @@ local SECTIONS = {
 	"Get help",
 }
 
-local MAX_KEYS, MAX_SAY = 26, 38
+local MAX_KEYS, MAX_SAY = 18, 28
+local MIN_ACTION = 24
+local DEFAULT_WIDTH = 86
 
 ---@param entry table
 ---@return string
@@ -38,9 +40,48 @@ function M.sections()
 	return SECTIONS
 end
 
----@param entries table[] hand-written entries and terms
+--- Split a text into lines of at most "width" columns, at spaces. A word that is too long is cut.
+---@param text string
+---@param width number
 ---@return string[]
-function M.lines(entries)
+local function wrap(text, width)
+	local lines, line = {}, ""
+	local function flush()
+		if line ~= "" then
+			lines[#lines + 1] = line
+			line = ""
+		end
+	end
+	for word in text:gmatch("%S+") do
+		while vim.fn.strdisplaywidth(word) > width do
+			flush()
+			local head = vim.fn.strcharpart(word, 0, width)
+			lines[#lines + 1] = head
+			word = vim.fn.strcharpart(word, vim.fn.strchars(head))
+		end
+		if line ~= "" and vim.fn.strdisplaywidth(line) + 1 + vim.fn.strdisplaywidth(word) > width then
+			flush()
+		end
+		line = line == "" and word or (line .. " " .. word)
+	end
+	flush()
+	return #lines > 0 and lines or { "" }
+end
+
+---@param text string
+---@param width number
+---@return string
+local function pad(text, width)
+	return text .. string.rep(" ", math.max(width - vim.fn.strdisplaywidth(text), 0))
+end
+
+--- The lines of the home view. No line is wider than "width": the key, the spoken keys and the
+--- action each wrap inside their own column.
+---@param entries table[] hand-written entries and terms
+---@param width? number the columns of text that fit in the window
+---@return string[]
+function M.lines(entries, width)
+	width = width or DEFAULT_WIDTH
 	local by_section = {}
 	local key_width, say_width = 0, 0
 	for _, entry in ipairs(entries) do
@@ -51,32 +92,35 @@ function M.lines(entries)
 			say_width = math.max(say_width, math.min(vim.fn.strdisplaywidth(M.spoken(entry)), MAX_SAY))
 		end
 	end
-
-	local function pad(text, width)
-		return text .. string.rep(" ", math.max(width - vim.fn.strdisplaywidth(text), 0))
+	key_width = math.min(key_width, math.max(width - 6 - MIN_ACTION - 12, 8))
+	local action_width = width - 6 - key_width - say_width
+	if action_width < MIN_ACTION then
+		say_width = math.max(say_width - (MIN_ACTION - action_width), 12)
+		action_width = math.max(width - 6 - key_width - say_width, 12)
 	end
 
-	local lines = {
-		"/ search   q close",
-		"",
-		"# How do I...?  LazyVim cheatsheet",
-		"",
-		"Columns: key | say it | what it does.  Space is the leader key. Press Space and wait to see the menu.",
-		"j / k scroll, Ctrl-d / Ctrl-u page down and up. Press / to search every key and term by words.",
-	}
+	local lines = { "/ search   q close", "", "# How do I...?  LazyVim cheatsheet", "" }
+	vim.list_extend(lines, wrap("Columns: key | say it | what it does. Space is the leader key. Press Space and wait to see the menu.", width))
+	vim.list_extend(lines, wrap("j / k scroll, Ctrl-d / Ctrl-u page down and up. Press / to search every key and term by words.", width))
 	for _, section in ipairs(SECTIONS) do
 		local rows = by_section[section]
 		if rows then
 			vim.list_extend(lines, { "", "## " .. section, "" })
 			for _, entry in ipairs(rows) do
-				lines[#lines + 1] = table.concat({
-					"  ",
-					pad(keys_column(entry), key_width),
-					"  ",
-					pad(M.spoken(entry), say_width),
-					"  ",
-					entry.home,
-				})
+				local keys = wrap(keys_column(entry), key_width)
+				local say = wrap(M.spoken(entry), say_width)
+				local action = wrap(entry.home, action_width)
+				for row = 1, math.max(#keys, #say, #action) do
+					local line = table.concat({
+						"  ",
+						pad(keys[row] or "", key_width),
+						"  ",
+						pad(say[row] or "", say_width),
+						"  ",
+						action[row] or "",
+					})
+					lines[#lines + 1] = (line:gsub("%s+$", ""))
+				end
 			end
 		end
 	end
