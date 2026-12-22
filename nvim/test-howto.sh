@@ -253,6 +253,60 @@ local function run()
     end
     check("cheatsheet lines fit " .. width .. " columns", widest <= width, widest)
   end
+  -- Every column of an entry rebuilds its full text from the rows, read column by column.
+  local function squash(s)
+    return (s:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+  end
+  for _, width in ipairs({ 80, 100, 140, 150 }) do
+    local rendered, spans, columns = cheatsheet.render(howto.static_entries(), width)
+    check("cheatsheet has a span per home entry at " .. width, #spans > 0, #spans)
+    for _, span in ipairs(spans) do
+      local keys, say, action = {}, {}, {}
+      for index = span.first, span.last do
+        local row = rendered[index]
+        local say_start = 2 + columns.keys + 2
+        local action_start = say_start + columns.say + 2
+        local keys_cell = vim.fn.strcharpart(row, 2, columns.keys)
+        local say_cell = vim.fn.strcharpart(row, say_start, columns.say)
+        local action_cell = vim.fn.strcharpart(row, action_start)
+        check("cheatsheet column gaps are blank at " .. width .. " for " .. span.entry.title,
+          vim.fn.strcharpart(row, 0, 2) == "  "
+            and vim.trim(vim.fn.strcharpart(row, 2 + columns.keys, 2)) == ""
+            and vim.trim(vim.fn.strcharpart(row, say_start + columns.say, 2)) == "",
+          row)
+        keys[#keys + 1], say[#say + 1], action[#action + 1] = keys_cell, say_cell, action_cell
+      end
+      local label = " at " .. width .. " for " .. span.entry.title
+      local expected_keys = span.entry.label or span.entry.keys
+      check("cheatsheet keys column rebuilds" .. label, squash(table.concat(keys, " ")) == squash(expected_keys),
+        table.concat(keys, "|"))
+      check("cheatsheet say-it column rebuilds" .. label,
+        squash(table.concat(say, " ")) == squash(cheatsheet.home_spoken(span.entry)), table.concat(say, "|"))
+      local entry = span.entry
+      check("cheatsheet action column rebuilds" .. label,
+        squash(table.concat(action, " ")) == squash(entry.home), table.concat(action, "|"))
+    end
+  end
+  -- A command typed on the command line reads short in the home view; the search keeps the full text.
+  local command_rows = 0
+  for _, entry in ipairs(howto.static_entries()) do
+    if entry.home and entry.keys:sub(1, 1) == ":" then
+      command_rows = command_rows + 1
+      local expected = entry.say or "type it, then Enter"
+      check("home say-it for " .. entry.keys, cheatsheet.home_spoken(entry) == expected, cheatsheet.home_spoken(entry))
+      local rendered, spans, columns = cheatsheet.render(howto.static_entries(), 150)
+      for _, span in ipairs(spans) do
+        if span.entry == entry then
+          local row = vim.fn.strcharpart(rendered[span.first], 4 + columns.keys, columns.say)
+          check("home say column for " .. entry.keys .. " reads " .. expected, vim.trim(row) == expected, row)
+          check("home row for " .. entry.keys .. " is one line at 150", span.first == span.last, span.last - span.first + 1)
+        end
+      end
+      check("search keeps the full spelling for " .. entry.keys, cheatsheet.spoken(entry) == (entry.say or spell.spell(entry.keys)))
+    end
+  end
+  check("home has command rows", command_rows > 0, command_rows)
+  check("spell keeps the full text for a command", spell.spell(":w") == "type :w then Enter")
   for _, entry in ipairs(howto.static_entries()) do
     if entry.home then
       check("cheatsheet shows " .. entry.title, wide_text:find(entry.home, 1, true) ~= nil)
