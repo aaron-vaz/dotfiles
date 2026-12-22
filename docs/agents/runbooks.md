@@ -213,7 +213,110 @@ Linux and Omarchy:
 
 Rules and skips are in [modules.md](modules.md) ("Services and groups") and [docker/AGENTS.md](../../docker/AGENTS.md).
 
+## Use the remote Mac as an iOS build and test host
+
+The Linux machine is the dev home: you edit, commit and run agents there. The Mac only runs what needs the iOS SDK (xcodebuild, the simulator). `mac-env` syncs the working tree to the Mac, runs a fixed set of verbs there and pulls the results back. Never drive the Mac with ad-hoc `ssh`: use `mac-env`. `remote-session` stays for work that needs an agent or a person on the Mac (next section).
+
+### Set up
+
+1. Once per machine, put the settings in `~/.localrc` (untracked; the repo is public):
+
+   | Variable | Meaning | Default |
+   |----------|---------|---------|
+   | `MAC_ENV_HOST` | `user@host` of the Mac (`A-Za-z0-9._-` only) | `REMOTE_SESSION_HOST` |
+   | `MAC_ENV_HOST_FALLBACK` | `user@host` tried when the first host fails to connect (ssh exit 255; same probe as `remote-session`) | `REMOTE_SESSION_HOST_FALLBACK` |
+   | `MAC_ENV_KEY` | dedicated private key (`KEY.pub` next to it); unset means the normal identity | unset |
+   | `MAC_ENV_TUNNEL_PORTS` | space-separated ports for `tunnel up` | unset |
+   | `MAC_ENV_OUT` | local directory for pulled results | `${XDG_CACHE_HOME:-$HOME/.cache}/mac-env` |
+
+2. `mac-env install` copies `mac-env/dispatch.sh` to `~/.mac-env/dispatch.sh` on the Mac (mode 700). It always uses the normal identity, never `MAC_ENV_KEY`: a forced command would run the installed copy instead of the new one. Run it again after every change to `mac-env/dispatch.sh`.
+3. Optional, recommended: a dedicated key that can only run the dispatcher.
+
+   ```sh
+   ssh-keygen -t ed25519 -N '' -f ~/.ssh/mac-env -C mac-env
+   # set MAC_ENV_KEY=~/.ssh/mac-env in ~/.localrc, then:
+   mac-env install
+   ```
+
+   With `MAC_ENV_KEY` set, `install` prints one `authorized_keys` line. Add it to `~/.ssh/authorized_keys` on the Mac by hand. Only when `MAC_ENV_TUNNEL_PORTS` is set does the line carry `port-forwarding`, one `permitlisten` per tunnel port and `permitopen="127.0.0.1:1"`: `restrict,port-forwarding,permitlisten="...",permitopen="127.0.0.1:1",command="<Mac HOME>/.mac-env/dispatch.sh" KEY`. Without tunnel ports it is `restrict,command="<Mac HOME>/.mac-env/dispatch.sh" KEY`. `port-forwarding` re-enables `-L` and `-D` too, and `permitopen` to a closed loopback port denies local forwarding in practice. The tool prints the line and never edits `authorized_keys`. Without a key, `install` says that no restricted key is configured.
+4. In each iOS repo, put a `.mac-env` file at the root (commit it; it holds no secrets):
+
+   ```
+   # one of workspace or project
+   workspace=MyApp.xcworkspace
+   scheme=MyApp
+   device=iPhone 16
+   testplan=MyAppTests
+   destination_os=18.0
+   ```
+
+   | Key | Rule |
+   |-----|------|
+   | `workspace` or `project` | exactly one; the path must exist in the workdir and not be a symlink |
+   | `scheme` | required |
+   | `device` | optional; default is the newest `iPhone` device type the runtime accepts (up to the 10 newest are tried, newest first, so a pinned `destination_os` that refuses the newest type falls back to an older one) |
+   | `testplan` | optional |
+   | `destination_os` | optional; default is the newest iOS runtime |
+
+   Lines are `key=value`; blank lines and `#` lines are ignored. An unknown or duplicate key, a line without `=`, or a missing required key is refused (exit 2). Every value is non-empty, uses only `A-Za-z0-9._ /-` (`_` included; spaces allowed), has no leading `-` or `/` and no `..`. The file is parsed, never evaluated.
+
+### Verbs
+
+`mac-env [--id ID] VERB ...`. The id defaults to `<repo dir>-<branch>` (lowercase, `[a-z0-9-]`, at most 60 characters); worktrees of one repo share one bare repo on the Mac. Run `mac-env --help` for the flags.
+
+| Verb | What it does |
+|------|--------------|
+| `sync` | makes the Mac workdir equal your working tree, including uncommitted and untracked files, by a git bundle that carries only the change since the last snapshot (a full resend, one snapshot and no history, on the first sync, after the Mac lost its copy (exit 3) and every 50 snapshots). Snapshots live under `refs/mac-env/<id>` in your repo; no branch, `HEAD` or index change. Refused (exit 4) while any holder (build, test, run, sim, clean) has the lock. |
+| `build [--xcresult]` | `xcodebuild build-for-testing`; pulls the log and the trimmed summary |
+| `test [--only T]... [--xcresult]` | `xcodebuild test`; each `--only` is one test identifier (`[A-Za-z0-9._/-]`, `_` included, so `MyAppTests/LoginTests/test_login_fails` is valid) |
+| `sim boot\|shutdown\|reset\|delete` | operates on the id's own simulator only (`reset` = shutdown and erase); takes the per-id lock while it runs, so it refuses with exit 4 while a build holds it |
+| `run [-- ARG...]` | takes the per-id lock while it runs (exit 4 while a build holds it); installs `<scheme>.app`, else the first `.app` that is not a `-Runner.app` or a Tests bundle, launches it, prints `BUNDLE_ID: ...`. Launch args may start with a dash (`-AppleLanguages`); they use `[A-Za-z0-9._/=+:-]` (`_` included), no spaces, no `..`, and may not start with `=`; and follow the bundle id, so a dash never becomes a `simctl` option |
+| `screenshot [--name N]` | takes a screenshot and pulls the png |
+| `status` | read-only: workdir and sync time, simulator state, lock holder, last result |
+| `clean` | removes the id's workdir, derived data, results, state and simulator; refused (exit 4) while locked |
+| `install` | client-only: see Set up |
+| `tunnel up\|down\|status` | client-only: reverse ssh tunnel for `MAC_ENV_TUNNEL_PORTS`. `up` first asks the Mac that every port is free (any listener blocks it, not only on 127.0.0.1) and refuses otherwise |
+
+Exit codes: 0 pass, 1 failure (build or test FAIL, missing thing), 2 usage or validation, 3 sync prerequisite missing (the client resends a full bundle), 4 locked.
+
+`build` and `test` print the trimmed output (error lines, failing tests, the last 40 lines), then `STAMP:`, `LOG:`, `SUMMARY:`, `XCRESULT:` and, last, `RESULT: PASS|FAIL`. The client pulls the files into `$MAC_ENV_OUT/<id>/<remote STAMP>/` and prints `LOCAL: <path>` lines; screenshots go to a UTC-stamped directory there.
+
+### A typical loop
+
+```sh
+mac-env sync
+mac-env build                       # read the summary, then LOCAL: <dir>/<STAMP>.log on failure
+mac-env test --only MyAppTests/LoginTests
+mac-env run -- -AppleLanguages en -AppleLocale en_US
+mac-env screenshot --name login
+```
+
+Open the `LOCAL:` paths on Linux. Never read the Mac's files over ssh.
+
+### Security model
+
+- With `MAC_ENV_KEY`, `authorized_keys` forces `dispatch.sh` and `restrict` turns off the pty, agent and X forwarding. The key limits the interface to the fixed verbs. It does not limit what the synced code does: `build` and `test` run the project's build phases, SPM plugins and test code as the Mac user, so sync only code you trust.
+- The dispatcher has a fixed allowlist of verbs. The client sends one command string; the dispatcher splits it into words and never uses `eval`.
+- Both sides validate every value (ids, names, test identifiers, launch args, ports, stamps). `.mac-env` values are validated again on the Mac.
+- `fetch` returns only files inside `results/<id>`.
+- One lock per id. No `sudo`. Everything lives under `~/.mac-env`, and each id only touches its own simulator.
+- `tunnel up` forwards only ports the key lists in `permitlisten`; the `ssh -N` process opens no session, so the forced command does not run.
+
+### Pitfalls
+
+- `build` and `test` hold the per-id lock. `sync`, `clean`, `sim boot|reset|delete|shutdown` and `run` take the same lock, so a build never starts under them; each refuses (exit 4, "locked by pid N") while another holds it, and so does a second `build` or `test`. A lock of a dead pid is cleared by the next caller (a reap dir left by a dead reaper is cleared after 10 s); a lock with no pid is cleared after 10 s. On a signal the `xcodebuild` or `simctl` process group is killed and the lock released.
+- A missing package token (private package registry) is a build error. Do not work around it on the Mac.
+- A dropped ssh connection may not stop a running build at once: `restrict` gives no pty, so no hangup reaches it. Run `mac-env status` and wait for the lock to clear before the next `sync`.
+- Tunnel ports must be free on the Mac, or `tunnel up` refuses.
+- Launch args allow `[A-Za-z0-9._/=+:-]` (`_` included), may start with `-` but not `=`, and cannot contain spaces. Plist-array values such as `(en)` cannot be passed.
+- Submodules and nested git repos arrive as empty directories (gitlinks). Git LFS files arrive as pointers.
+- The tunnel runs in its own process group, so it survives the shell that started it. Stop it with `mac-env tunnel down`.
+- `sync` makes the workdir mirror your tree: whatever you change on the Mac in the workdir is lost. Edit on Linux only.
+- Test the tool itself: `bash mac-env/test.sh`.
+
 ## Hand a brief to an agent on the remote Mac
+
+For build, test and screenshot work that needs no agent on the Mac, use `mac-env` instead ("Use the remote Mac as an iOS build and test host").
 
 `remote-session` copies a brief to the remote machine, makes a fresh git worktree of a repo there, starts an agent in tmux in it and tells you how to get in. It starts nothing headless and polls nothing: you stay present. Nothing is installed on the remote machine; `remote-session/remote.sh` and one adapter travel over ssh stdin.
 

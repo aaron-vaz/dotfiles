@@ -21,6 +21,7 @@ This repo is **public**. Never commit secrets, employer names, internal hosts or
 | changing the Neovim config (`nvim/`) | [nvim/AGENTS.md](nvim/AGENTS.md) |
 | changing `arch/` or `docker/` | [arch/AGENTS.md](arch/AGENTS.md), [docker/AGENTS.md](docker/AGENTS.md) |
 | handing a brief, or a follow-up brief to the open session, to an agent on a remote machine (`bin/remote-session`, `remote-session/`) | "Hand a brief to an agent on the remote Mac" in [docs/agents/runbooks.md](docs/agents/runbooks.md), then `bash remote-session/test.sh` |
+| building, testing or taking screenshots of an iOS app on the remote Mac (`bin/mac-env`, `mac-env/`) | "Use the remote Mac as an iOS build and test host" in [docs/agents/runbooks.md](docs/agents/runbooks.md), then `bash mac-env/test.sh` |
 | writing any script | [docs/agents/shell.md](docs/agents/shell.md) |
 | committing | [docs/agents/testing.md](docs/agents/testing.md) |
 | agent config, KB, hooks, evals | the Mnemosyne repo (next to this repo, on every machine), not this repo: read its `AGENTS.md` |
@@ -39,6 +40,7 @@ bin/               # on PATH; bin/up updates everything, bin/dot runs install
 functions/         # zsh functions and completions, autoloaded
 <module>/          # one per tool, e.g. gh/, pyenv/, zsh/
 remote-session/    # remote half and adapters of bin/remote-session, sent over ssh (no install.sh: nothing to install)
+mac-env/           # dispatcher that `mac-env install` sends to the Mac, and its tests (no install.sh: nothing to install)
 mnemosyne/         # clones the Mnemosyne repo next to this repo, never into ~/.agents, and runs its installer
 claude/, opencode/ # shell glue only (cc, oc launchers, aliases); the config is in Mnemosyne
 docs/agents/       # the topic docs above
