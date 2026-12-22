@@ -266,26 +266,43 @@ The Linux machine is the dev home: you edit, commit and run agents there. The Ma
 
 | Verb | What it does |
 |------|--------------|
-| `sync` | makes the Mac workdir equal your working tree, including uncommitted and untracked files, by a git bundle that carries only the change since the last snapshot (a full resend, one snapshot and no history, on the first sync, after the Mac lost its copy (exit 3) and every 50 snapshots). Snapshots live under `refs/mac-env/<id>` in your repo; no branch, `HEAD` or index change. Refused (exit 4) while any holder (build, test, run, sim, clean) has the lock. |
-| `build [--xcresult]` | `xcodebuild build-for-testing`; pulls the log and the trimmed summary |
-| `test [--only T]... [--xcresult]` | `xcodebuild test`; each `--only` is one test identifier (`[A-Za-z0-9._/-]`, `_` included, so `MyAppTests/LoginTests/test_login_fails` is valid) |
+| `sync` | makes the Mac workdir equal your working tree, including uncommitted and untracked files, by a git bundle that carries only the change since the last snapshot (a full resend, one snapshot and no history, on the first sync, after the Mac lost its copy (exit 3) and every 50 snapshots). Snapshots live under `refs/mac-env/<id>` in your repo; no branch, `HEAD` or index change. Refused (exit 4) while any holder (build, test, run, sim, clean, a detached job) has the lock. |
+| `build [--xcresult] [--detach]` | `xcodebuild build-for-testing`; pulls the log and the trimmed summary. With `--detach` the Mac starts the job in the background and returns at once, and pulls nothing (see Long builds); `build --detach --xcresult` is refused (exit 2), put `--xcresult` on `wait` |
+| `test [--only T]... [--xcresult]` | `xcodebuild test`; each `--only` is one test identifier (`[A-Za-z0-9._/-]`, `_` included, so `MyAppTests/LoginTests/test_login_fails` is valid). `--detach` works as for `build`; `--xcresult` with `--detach` is refused (exit 2), put `--xcresult` on `wait` |
+| `wait [--timeout SECONDS] [--stamp STAMP] [--xcresult]` | one ssh call that blocks on the Mac for at most SECONDS (integer 1..540, default 240; else exit 2) until the job ends. Default stamp: the id's newest job. See Long builds |
+| `cancel` | stops the id's running job by its recorded pid (never by name, never another id's): TERM to the job's process group when the job leads it, else to the job pid alone (its trap stops xcodebuild); then KILL for what is left (a group only when the job led it). Marks it cancelled and frees the lock. Prints `CANCELLED: <stamp>`, or `CANCEL: nothing running` when the id has no job, the job already finished or its pid checks fail (it is not the lock holder or not a live job); exit 0 either way |
 | `sim boot\|shutdown\|reset\|delete` | operates on the id's own simulator only (`reset` = shutdown and erase); takes the per-id lock while it runs, so it refuses with exit 4 while a build holds it |
 | `run [-- ARG...]` | takes the per-id lock while it runs (exit 4 while a build holds it); installs `<scheme>.app`, else the first `.app` that is not a `-Runner.app` or a Tests bundle, launches it, prints `BUNDLE_ID: ...`. Launch args may start with a dash (`-AppleLanguages`); they use `[A-Za-z0-9._/=+:-]` (`_` included), no spaces, no `..`, and may not start with `=`; and follow the bundle id, so a dash never becomes a `simctl` option |
 | `screenshot [--name N]` | takes a screenshot and pulls the png |
-| `status` | read-only: workdir and sync time, simulator state, lock holder, last result |
-| `clean` | removes the id's workdir, derived data, results, state and simulator; refused (exit 4) while locked |
+| `status` | read-only: workdir and sync time, simulator state, lock holder, last result, and a `JOB:` line: `JOB: <stamp> running pid <pid> elapsed <N>s`, `JOB: <stamp> finished <status>` or `JOB: none` |
+| `clean` | removes the id's workdir, derived data, results, state and simulator; refused (exit 4) while locked, also by a detached job |
 | `install` | client-only: see Set up |
 | `tunnel up\|down\|status` | client-only: reverse ssh tunnel for `MAC_ENV_TUNNEL_PORTS`. `up` first asks the Mac that every port is free (any listener blocks it, not only on 127.0.0.1) and refuses otherwise |
 
-Exit codes: 0 pass, 1 failure (build or test FAIL, missing thing), 2 usage or validation, 3 sync prerequisite missing (the client resends a full bundle), 4 locked.
+Exit codes: 0 pass, 1 failure (build or test FAIL, missing thing), 2 usage or validation, 3 sync prerequisite missing (the client resends a full bundle), 4 locked, 5 `wait` timed out and the job still runs (call `wait` again; not a failure), 255 the Mac could not be reached or ssh failed (no host answered, or a non-network ssh error such as a refused key); not a build failure. Only `wait` retries: one retry of the host probe and one of the wait call, within the wait time budget. Other verbs never retry.
 
 `build` and `test` print the trimmed output (error lines, failing tests, the last 40 lines), then `STAMP:`, `LOG:`, `SUMMARY:`, `XCRESULT:` and, last, `RESULT: PASS|FAIL`. The client pulls the files into `$MAC_ENV_OUT/<id>/<remote STAMP>/` and prints `LOCAL: <path>` lines; screenshots go to a UTC-stamped directory there.
+
+### Long builds
+
+A cold build can run over 16 minutes. An agent tool call has a 10-minute limit, ssh to the Mac can stall ("Connection timed out during banner exchange"), and a build that outlives its ssh client has no owner. So run long builds detached and long-poll.
+
+- `build --detach` or `test --detach`: the Mac runs the job as its own process (in its own process group where job control allows) with `caffeinate -i -w` beside it when present, and holds the per-id lock for the life of the job. It prints `STAMP: <stamp>` and `STARTED`, exits 0 and pulls no results.
+- `wait`: checks every 2 s on the Mac. When the job is done it prints the same trimmed output as a foreground run (ending in `RESULT: PASS|FAIL`), pulls the log and summary (the xcresult with `--xcresult`) like a foreground run, and exits 0 for PASS or 1 for FAIL. When the time is up it prints `STAMP:`, `RUNNING: elapsed Ns` and the last 5 log lines, and exits 5.
+- A job gets the `cancelled` marker whenever it receives TERM: `cancel`, a logout or shutdown of the Mac, or a manual `kill`. It prints `REASON: cancelled` and `RESULT: FAIL` (exit 1). A job that died without a result prints `REASON: job died` and `RESULT: FAIL` (exit 1). With no job for the id, `wait` exits 1.
+- If the host probe finds no host (exit 255), `wait` probes once more; if the wait call's ssh connection fails (exit 255), it retries the call once. Both retries share one time budget (`--timeout`, default 240, minus the time already used); with none left there is no retry and the exit is 255. The job on the Mac does not depend on the client's ssh.
+- The detached job writes its own errors to the log of its stamp, so a failure before `xcodebuild` (for example a missing simulator) shows in `wait`'s trimmed output.
+- The Mac releases the lock, then writes `results/<id>/<stamp>.done` last (the exit status, or `cancelled`), so a client that sees the marker can start the next job at once. `state/<id>.job` holds one line, `STAMP PID START_EPOCH`, for the id's newest detached job.
+- Every client ssh call carries `-o ServerAliveInterval=15 -o ServerAliveCountMax=4`: a blocking `wait` survives a slow link and ends on a dead one. Every client ssh call also has `-o ConnectTimeout=15` (the host probe uses 4), so a stalled banner exchange ends. A foreground `build` or `test` and a detached job run `caffeinate -i -w <pid>` beside `xcodebuild` when it is available; it ends with the run.
 
 ### A typical loop
 
 ```sh
 mac-env sync
-mac-env build                       # read the summary, then LOCAL: <dir>/<STAMP>.log on failure
+mac-env build --detach              # or: test --detach; prints STAMP and STARTED
+mac-env wait                        # repeat while the exit code is 5; then read RESULT
+mac-env cancel                      # stop a running job
+mac-env build                       # short work only: read the summary, then LOCAL: <dir>/<STAMP>.log on failure
 mac-env test --only MyAppTests/LoginTests
 mac-env run -- -AppleLanguages en -AppleLocale en_US
 mac-env screenshot --name login
@@ -296,6 +313,7 @@ Open the `LOCAL:` paths on Linux. Never read the Mac's files over ssh.
 ### Security model
 
 - With `MAC_ENV_KEY`, `authorized_keys` forces `dispatch.sh` and `restrict` turns off the pty, agent and X forwarding. The key limits the interface to the fixed verbs. It does not limit what the synced code does: `build` and `test` run the project's build phases, SPM plugins and test code as the Mac user, so sync only code you trust.
+- `wait`, `cancel` and `--detach` go through the same allowlist: no extra ssh options, and the `authorized_keys` line does not change. `cancel` signals only the process group recorded for the id's own job.
 - The dispatcher has a fixed allowlist of verbs. The client sends one command string; the dispatcher splits it into words and never uses `eval`.
 - Both sides validate every value (ids, names, test identifiers, launch args, ports, stamps). `.mac-env` values are validated again on the Mac.
 - `fetch` returns only files inside `results/<id>`.
@@ -304,9 +322,11 @@ Open the `LOCAL:` paths on Linux. Never read the Mac's files over ssh.
 
 ### Pitfalls
 
-- `build` and `test` hold the per-id lock. `sync`, `clean`, `sim boot|reset|delete|shutdown` and `run` take the same lock, so a build never starts under them; each refuses (exit 4, "locked by pid N") while another holds it, and so does a second `build` or `test`. A lock of a dead pid is cleared by the next caller (a reap dir left by a dead reaper is cleared after 10 s); a lock with no pid is cleared after 10 s. On a signal the `xcodebuild` or `simctl` process group is killed and the lock released.
+- Foreground `build` and `test` are for short work, well under the 10-minute tool limit. A long or cold build must use `--detach` and `wait`. Use `cancel` to stop a job.
+- Keep the `wait` default of 240 s. Keep `--timeout` at or below 480 so one `wait` fits a 10-minute tool call (540 stays the hard maximum, but 540 s plus up to 60 s of ServerAlive detection, probes and ConnectTimeout can exceed 10 minutes). Call `wait` again on exit 5.
+- `build` and `test` (and a detached job, for its whole life) hold the per-id lock. `sync`, `clean`, `sim boot|reset|delete|shutdown` and `run` take the same lock, so a build never starts under them; each refuses (exit 4, "locked by pid N") while another holds it, and so does a second `build` or `test`. A lock of a dead pid is cleared by the next caller (a reap dir left by a dead reaper is cleared after 10 s); a lock with no pid is cleared after 10 s. On a signal the `xcodebuild` or `simctl` process group is killed and the lock released.
 - A missing package token (private package registry) is a build error. Do not work around it on the Mac.
-- A dropped ssh connection may not stop a running build at once: `restrict` gives no pty, so no hangup reaches it. Run `mac-env status` and wait for the lock to clear before the next `sync`.
+- A dropped ssh connection may not stop a running foreground build at once: `restrict` gives no pty, so no hangup reaches it. Run `mac-env status` and wait for the lock to clear before the next `sync`. A detached job is meant to outlive ssh: use `wait` or `cancel`.
 - Tunnel ports must be free on the Mac, or `tunnel up` refuses.
 - Launch args allow `[A-Za-z0-9._/=+:-]` (`_` included), may start with `-` but not `=`, and cannot contain spaces. Plist-array values such as `(en)` cannot be passed.
 - Submodules and nested git repos arrive as empty directories (gitlinks). Git LFS files arrive as pointers.

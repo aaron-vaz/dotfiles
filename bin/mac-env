@@ -19,9 +19,14 @@ usage() {
 usage: mac-env [--id ID] VERB ...
 
   sync                          make the Mac workdir equal the working tree (incremental git bundle)
-  build [--xcresult]            xcodebuild build-for-testing, pull log and summary
-  test [--only T]... [--xcresult]
+  build [--detach] [--xcresult] xcodebuild build-for-testing, pull log and summary (--xcresult goes on wait
+                                with --detach)
+  test [--only T]... [--detach] [--xcresult]
                                 xcodebuild test (T = test identifier), pull log and summary
+  wait [--timeout SECONDS] [--stamp STAMP] [--xcresult]
+                                wait for a detached build/test (SECONDS 1..540, default 240, keep it at or below 480 to fit one 10-minute tool call); pull the
+                                results when it is done; exit 5 while it still runs
+  cancel                        stop the running build/test
   sim boot|shutdown|reset|delete
                                 operate on this id's own simulator
   run [-- ARG...]               install and launch the built app, print its bundle id
@@ -32,7 +37,10 @@ usage: mac-env [--id ID] VERB ...
   tunnel up|down|status         reverse ssh tunnel for MAC_ENV_TUNNEL_PORTS
 
 ID defaults to <repo dir>-<branch> from the current git repo. The exit code is the remote verb's
-(0 pass, 1 failure, 2 usage, 3 sync prerequisite missing, 4 locked).
+(0 pass, 1 failure, 2 usage, 3 sync prerequisite missing, 4 locked, 5 wait: job still running,
+call wait again, 255 could not reach the Mac or ssh failed; only wait retries: once for the probe and once for
+the wait call, within its time budget; other verbs never retry). A long or cold build must use --detach, then wait: a foreground call can outlive
+the caller's tool timeout. --detach prints STAMP and STARTED and pulls nothing.
 
 Environment (set it in ~/.localrc):
   MAC_ENV_HOST, MAC_ENV_HOST_FALLBACK   user@host of the Mac (default REMOTE_SESSION_HOST and
@@ -92,6 +100,12 @@ valid_stamp() {
   [[ $1 =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]
 }
 
+# SECONDS for wait: an integer 1..540 without a sign or leading zeros.
+valid_timeout() {
+  case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac
+  [ "${#1}" -le 3 ] && [ "$1" -le 540 ]
+}
+
 valid_home() {
   case $1 in /*) ;; *) return 1 ;; esac
   case $1 in *..* | *[!A-Za-z0-9._/-]*) return 1 ;; esac
@@ -106,6 +120,9 @@ MM_OUT=''
 MM_PORTS=''
 USE_KEY=1
 HOST_RESOLVED=0
+MM_PRIMARY=''
+PROBE_RETRIED=0
+WAIT_T0=$SECONDS
 TMP=''
 SSH_OPTS=()
 
@@ -139,9 +156,17 @@ build_opts() {
   fi
 }
 
+# ConnectTimeout=15 bounds the connect and the banner exchange (ServerAlive starts only after login). ssh keeps the first
+# value of an option, so the default is added only when the caller passes its own (the host probe passes 4).
 mm_ssh() {
   build_opts
-  command ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes "$@"
+  local arg
+  local -a connect=(-o ConnectTimeout=15)
+  for arg in "$@"; do
+    case $arg in ConnectTimeout=*) connect=() ;; esac
+  done
+  command ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+    ${connect[@]+"${connect[@]}"} "$@"
 }
 
 connect_failure() {
@@ -158,17 +183,31 @@ resolve_host() {
   [ "$HOST_RESOLVED" = 0 ] || return 0
   HOST_RESOLVED=1
   [ -n "$MM_FALLBACK" ] || return 0
+  [ -n "$MM_PRIMARY" ] || MM_PRIMARY=$MM_HOST
 
   local err rc=0 fallback_err fallback_rc=0
   err=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 "$MM_HOST" true 2>&1 </dev/null) || rc=$?
   err=${err//$'\r'/}
   if [ "$rc" -ne 255 ]; then return 0; fi
-  connect_failure "$err" || fail "$MM_HOST: $err"
+  if ! connect_failure "$err"; then
+    echo "mac-env: $MM_HOST: $err" >&2
+    exit 255
+  fi
 
   fallback_err=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 "$MM_FALLBACK" true 2>&1 </dev/null) || fallback_rc=$?
   fallback_err=${fallback_err//$'\r'/}
   if [ "$fallback_rc" -eq 255 ]; then
-    fail "no host answered. $MM_HOST: $err; $MM_FALLBACK: $fallback_err"
+    echo "mac-env: no host answered. $MM_HOST: $err; $MM_FALLBACK: $fallback_err" >&2
+    # wait only: one more probe round, while the wait time budget lasts
+    if [ "${RETRY_255:-0}" = 1 ] && [ "$PROBE_RETRIED" = 0 ] && [ $((${WAIT_TIMEOUT:-240} - (SECONDS - WAIT_T0))) -ge 1 ]; then
+      PROBE_RETRIED=1
+      HOST_RESOLVED=0
+      MM_HOST=$MM_PRIMARY
+      echo "mac-env: no host answered, probing once more" >&2
+      resolve_host
+      return 0
+    fi
+    exit 255
   fi
   MM_HOST=$MM_FALLBACK
   echo "mac-env: the primary host did not answer, using the fallback $MM_HOST" >&2
@@ -313,25 +352,58 @@ pull_one() {
   fi
 }
 
-# run_and_pull KIND VERB ARG...: KIND is build (build/test) or shot (screenshot).
+# run_and_pull KIND VERB ARG...: KIND is build (build/test/wait) or shot (screenshot). With RETRY_255=1
+# an ssh exit 255 (connection failure) is retried once with the rest of the wait time (the requested timeout or the
+# default 240 s, minus what the first attempt used; none left, no retry); only the last attempt's output is parsed.
+# Build results are pulled only for a finished job: a final RESULT: PASS|FAIL line, a valid STAMP
+# and exit 0 or 1. A detached start (STARTED), a wait that timed out (exit 5) and a cancelled or
+# dead job (REASON:, nothing to pull) pull nothing.
 run_and_pull() {
-  local kind=$1 rc line stamp='' shot='' dir name
+  local kind=$1 rc line stamp='' shot='' result='' reason='' dir name t0 elapsed remaining arg skip=0
+  local -a retry=()
   shift
   ensure_tmp
+  t0=$WAIT_T0
   set +e
   remote "$@" </dev/null | tee "$TMP/out"
   rc=${PIPESTATUS[0]}
+  if [ "$rc" -eq 255 ] && [ "${RETRY_255:-0}" = 1 ]; then
+    elapsed=$((SECONDS - t0))
+    remaining=$((${WAIT_TIMEOUT:-240} - elapsed))
+    if [ "$remaining" -lt 1 ]; then
+      echo "mac-env: the connection failed and the wait time is used up" >&2
+    else
+      retry=("$@")
+      if [ "$elapsed" -gt 0 ]; then
+        retry=()
+        for arg in "$@"; do
+          if [ "$skip" = 1 ]; then skip=0; continue; fi
+          if [ "$arg" = --timeout ]; then skip=1; continue; fi
+          retry+=("$arg")
+        done
+        retry+=(--timeout "$remaining")
+      fi
+      echo "mac-env: the connection failed, retrying once" >&2
+      remote "${retry[@]}" </dev/null | tee "$TMP/out"
+      rc=${PIPESTATUS[0]}
+    fi
+  fi
   set -e
 
   while IFS= read -r line; do
     line=${line//$'\r'/}
     case $line in
-      'STAMP: '*) stamp=${line#STAMP: } ;;
+      'STAMP: '*) stamp=${line#STAMP: } reason='' ;;
       'SHOT: '*) shot=${line#SHOT: } ;;
+      'RESULT: '*) result=${line#RESULT: } ;;
+      'REASON: '*) reason=$line ;;
     esac
   done <"$TMP/out"
 
   if [ "$kind" = build ]; then
+    case $result in PASS | FAIL) ;; *) exit "$rc" ;; esac
+    [ -z "$reason" ] || exit "$rc"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ] || exit "$rc"
     [ -n "$stamp" ] || exit "$rc"
     valid_stamp "$stamp" || { echo "mac-env: ignoring a malformed STAMP '$stamp'" >&2; exit "$rc"; }
     dir=$MM_OUT/$ID/$stamp
@@ -461,7 +533,8 @@ cmd_tunnel() {
   # Its own process group (set -m) so closing the caller's terminal or tool shell does not kill it.
   build_opts
   set -m
-  command ssh -N -o ExitOnForwardFailure=yes ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes "${forwards[@]}" "$MM_HOST" \
+  command ssh -N -o ExitOnForwardFailure=yes ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes \
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=15 "${forwards[@]}" "$MM_HOST" \
     </dev/null >"$TUNNEL_DIR/tunnel.log" 2>&1 &
   pid=$!
   set +m
@@ -479,6 +552,9 @@ cmd_tunnel() {
 
 ID=''
 XCRESULT=0
+DETACH=0
+WAIT_TIMEOUT=''
+WAIT_STAMP=''
 NAME=''
 SIMACT=''
 TUNNELACT=''
@@ -493,11 +569,38 @@ parse_verb_args() {
   local verb=$1
   shift
   case $verb in
-    sync | status | clean | install) no_extra "$@" ;;
+    sync | status | clean | install | cancel) no_extra "$@" ;;
+    wait)
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --xcresult) XCRESULT=1; shift ;;
+          --timeout)
+            [ -z "$WAIT_TIMEOUT" ] || usage_error "--timeout given twice"
+            [ $# -ge 2 ] || usage_error "missing value for --timeout"
+            valid_timeout "$2" || usage_error "invalid timeout '$2' (an integer from 1 to 540)"
+            WAIT_TIMEOUT=$2
+            shift 2
+            ;;
+          --stamp)
+            [ -z "$WAIT_STAMP" ] || usage_error "--stamp given twice"
+            [ $# -ge 2 ] || usage_error "missing value for --stamp"
+            valid_stamp "$2" || usage_error "invalid stamp '$2'"
+            WAIT_STAMP=$2
+            shift 2
+            ;;
+          *) usage_error "unknown option '$1' for wait" ;;
+        esac
+      done
+      ;;
     build | test)
       while [ $# -gt 0 ]; do
         case $1 in
           --xcresult) XCRESULT=1; shift ;;
+          --detach)
+            [ "$DETACH" = 0 ] || usage_error "--detach given twice"
+            DETACH=1
+            shift
+            ;;
           --only)
             [ "$verb" = test ] || usage_error "--only is only for test"
             [ $# -ge 2 ] || usage_error "missing value for --only"
@@ -508,6 +611,7 @@ parse_verb_args() {
           *) usage_error "unknown option '$1' for $verb" ;;
         esac
       done
+      [ "$DETACH" = 0 ] || [ "$XCRESULT" = 0 ] || usage_error "--xcresult does not work with --detach: pass it to wait"
       ;;
     sim)
       [ $# -eq 1 ] || usage_error "usage: mac-env sim boot|shutdown|reset|delete"
@@ -562,7 +666,7 @@ main() {
   local verb=$1 t
   shift
   case $verb in
-    sync | build | test | sim | run | screenshot | status | clean | install | tunnel) ;;
+    sync | build | test | wait | cancel | sim | run | screenshot | status | clean | install | tunnel) ;;
     *) usage_error "unknown verb '$verb' (see mac-env --help)" ;;
   esac
   parse_verb_args "$verb" "$@"
@@ -588,7 +692,31 @@ main() {
       resolve_host
       local -a args=("$verb" "$ID")
       for t in ${ONLY[@]+"${ONLY[@]}"}; do args+=(--only "$t"); done
+      if [ "$DETACH" = 1 ]; then args+=(--detach); fi
       run_and_pull build "${args[@]}"
+      ;;
+    wait)
+      require_config
+      WAIT_T0=$SECONDS
+      RETRY_255=1
+      resolve_host
+      local -a wargs=(wait "$ID")
+      if [ "$PROBE_RETRIED" = 1 ]; then
+        WAIT_TIMEOUT=$((${WAIT_TIMEOUT:-240} - (SECONDS - WAIT_T0)))
+        if [ "$WAIT_TIMEOUT" -lt 1 ]; then
+          echo "mac-env: no host answered and the wait time is used up" >&2
+          exit 255
+        fi
+        WAIT_T0=$SECONDS
+      fi
+      if [ -n "$WAIT_TIMEOUT" ]; then wargs+=(--timeout "$WAIT_TIMEOUT"); fi
+      if [ -n "$WAIT_STAMP" ]; then wargs+=(--stamp "$WAIT_STAMP"); fi
+      run_and_pull build "${wargs[@]}"
+      ;;
+    cancel)
+      require_config
+      resolve_host
+      remote cancel "$ID" </dev/null
       ;;
     screenshot)
       require_config

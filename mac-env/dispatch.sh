@@ -9,11 +9,19 @@
 #   work/ID                 workdir (a checkout of the client tree)    repos/REPO.git  bare repo (shared by worktrees)
 #   derived/ID              xcodebuild derived data
 #   results/ID/STAMP.{log,summary,xcresult}, results/ID/shots/NAME.png
+#   results/ID/STAMP.done   marker of a detached job: the xcodebuild exit status (decimal) or "cancelled", written last
 #   state/ID.{udid,index,synced,synced_at,last}                        locks/ID.lock/pid
+#   state/ID.job            newest detached job of the id: "STAMP PID START_EPOCH" (one line)
+# A detached job (build or test with --detach) is the internal verb "__job" re-executed as its own process: its pid is
+# the pid in the lock and it tries to lead its own process group. wait polls the marker on the Mac (long polling),
+# cancel signals the job's group when the job leads it, else the job pid alone. The job's stderr goes to the log of its stamp. "__job" is refused when the command string comes from ssh.
 #
-# Exit codes: 0 ok or PASS, 1 failure or missing thing, 2 usage or validation, 3 sync prerequisite missing, 4 lock held.
+# Exit codes: 0 ok or PASS, 1 failure or missing thing, 2 usage or validation, 3 sync prerequisite missing, 4 lock held,
+# 5 wait timed out and the job still runs (call wait again).
 set -euo pipefail
 export LC_ALL=C
+SELF=${BASH_SOURCE[0]}
+case $SELF in /*) ;; *) SELF=$PWD/$SELF ;; esac
 # Appended, so a stub or a user tool earlier on PATH wins. A non-interactive ssh shell has only the system dirs.
 export PATH=$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Xcode.app/Contents/Developer/usr/bin
 umask 077
@@ -22,8 +30,10 @@ ROOT=$HOME/.mac-env
 
 USAGE='usage: dispatch.sh VERB ARG...
   sync ID REPO                      (git bundle on stdin)
-  build ID
-  test ID [--only TEST]...
+  build ID [--detach]
+  test ID [--only TEST]... [--detach]
+  wait ID [--timeout SECONDS] [--stamp STAMP]   (SECONDS 1..540, default 240; exit 5 = still running)
+  cancel ID
   sim ID boot|shutdown|reset|delete
   run ID [-- ARG...]
   screenshot ID [--name NAME]
@@ -43,6 +53,14 @@ REAP_DIR=''
 RUN_ARGS=()
 SHOT_NAME=''
 SYNC_TMP=''
+DETACH=0
+JOB=0
+JOB_DONE=0
+JOB_SIGNALLED=0
+WAIT_TIMEOUT=240
+WAIT_STAMP=''
+JOB_STAMP='' JOB_PID='' JOB_START='' JOB_STATE='' JOB_STATUS=''
+XB_ARGS=() XB_LOG='' XB_SUMMARY='' XB_XCRESULT=''
 
 die() {
   echo "mac-env: $*" >&2
@@ -60,7 +78,7 @@ usage_error() {
 # Every argv token: no spaces, no shell characters, no leading dash except the literal flags.
 valid_token() {
   case $1 in
-    --only | --name | --) return 0 ;;
+    --only | --name | -- | --detach | --timeout | --stamp | __job) return 0 ;;
     '' | -* | *[!A-Za-z0-9._/=+:-]*) return 1 ;;
   esac
 }
@@ -74,6 +92,13 @@ valid_id() {
 valid_stamp() {
   local re='^[0-9]{8}T[0-9]{6}Z-[0-9]+$'
   [[ $1 =~ $re ]]
+}
+
+# Seconds for wait: an integer 1..540 (the tool call of the client is limited to 10 minutes).
+valid_timeout() {
+  case $1 in '' | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 4 ] || return 1
+  [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 540 ]
 }
 
 valid_name() {
@@ -202,7 +227,12 @@ lock_release() {
 
 # shellcheck disable=SC2329
 on_exit() {
-  kill_child
+  caffeinate_stop
+  if [ "$JOB" -eq 1 ] && [ "$JOB_DONE" -eq 0 ]; then
+    job_abort
+  else
+    kill_child
+  fi
   [ -z "$SYNC_TMP" ] || rm -f "$SYNC_TMP"
   [ -z "$REAP_DIR" ] || rmdir "$REAP_DIR" 2>/dev/null || true
   lock_release
@@ -210,6 +240,7 @@ on_exit() {
 
 # shellcheck disable=SC2329
 on_signal() {
+  JOB_SIGNALLED=1
   trap - HUP INT TERM PIPE
   exit "$1"
 }
@@ -318,6 +349,151 @@ run_child() {
   wait "$CHILD" || rc=$?
   CHILD=''
   return "$rc"
+}
+
+# ---- detached jobs ----
+
+now() { date +%s; }
+
+# True for a live, non-zombie process with a plain numeric pid above 1.
+pid_alive() {
+  case $1 in '' | 0 | 1 | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 10 ] || return 1
+  kill -0 "$1" 2>/dev/null || return 1
+  local st
+  st=$(ps -o stat= -p "$1" 2>/dev/null || true)
+  case $st in *Z*) return 1 ;; esac
+  return 0
+}
+
+# True when $1 is a live process that runs the __job of this id and, once read_job set JOB_STAMP, of that stamp.
+# It need not lead its own process group: under bash 3.2 without a tty set -m may not make the job a leader.
+job_pid_valid() {
+  pid_alive "$1" || return 1
+  local cmd
+  cmd=$(ps -ww -o command= -p "$1" 2>/dev/null || true)
+  case $cmd in *" __job $ID "*) ;; *) return 1 ;; esac
+  [ -n "$JOB_STAMP" ] || return 0
+  case $cmd in *" $JOB_STAMP" | *" $JOB_STAMP "*) return 0 ;; esac
+  return 1
+}
+
+# True when $1 leads its own process group (its pgid is its pid): only then may a signal go to the group.
+job_leads_group() {
+  local pgid
+  pgid=$(ps -o pgid= -p "$1" 2>/dev/null || true)
+  [ "$(trim "$pgid")" = "$1" ]
+}
+
+# Kills what is left in the group this process leads, except itself: helpers that ignored TERM.
+group_kill_others() {
+  local pid pgid st found=''
+  sleep 0.3
+  while read -r pid pgid st; do
+    [ "$pgid" = "$$" ] && [ "$pid" != "$$" ] || continue
+    case $st in *Z*) continue ;; esac
+    case $pid in '' | *[!0-9]*) continue ;; esac
+    found="$found $pid"
+  done <<EOF
+$(ps -A -o pid=,pgid=,stat= 2>/dev/null || true)
+EOF
+  [ -z "$found" ] || kill -KILL $found 2>/dev/null || true
+}
+
+# The caffeinate helper of a run: it exits with the watched dispatcher pid and is stopped in on_exit as well. Its stdio is
+# /dev/null, so it never holds the ssh channel open. Started outside job control, so it stays in the caller's group.
+CAFFEINATE_PID=''
+caffeinate_start() {
+  CAFFEINATE_PID=''
+  command -v caffeinate >/dev/null 2>&1 || return 0
+  caffeinate -i -w "$$" </dev/null >/dev/null 2>&1 &
+  CAFFEINATE_PID=$!
+}
+
+caffeinate_stop() {
+  [ -z "$CAFFEINATE_PID" ] || kill "$CAFFEINATE_PID" 2>/dev/null || true
+  CAFFEINATE_PID=''
+}
+
+# Reads state/ID.job into JOB_STAMP, JOB_PID, JOB_START. Returns 1 for none or an invalid file.
+read_job() {
+  JOB_STAMP='' JOB_PID='' JOB_START=''
+  local file=$ROOT/state/$ID.job line='' a='' b='' c='' extra=''
+  [ -f "$file" ] || return 1
+  line=$(head -n 1 "$file") || true
+  read -r a b c extra <<<"$line" || true
+  valid_stamp "$a" || return 1
+  case $b in '' | *[!0-9]*) return 1 ;; esac
+  case $c in '' | *[!0-9]*) return 1 ;; esac
+  [ -z "$extra" ] || return 1
+  JOB_STAMP=$a JOB_PID=$b JOB_START=$c
+}
+
+# Prints the marker content of a stamp: a decimal status or "cancelled", else nothing.
+marker_read() {
+  local file=$ROOT/results/$ID/$1.done m=''
+  [ -f "$file" ] || return 0
+  m=$(head -n 1 "$file" 2>/dev/null || true)
+  m=$(trim "$m")
+  case $m in cancelled) printf '%s' "$m" ;; '' | *[!0-9]*) printf '1' ;; *) printf '%s' "$m" ;; esac
+}
+
+# Writes the marker atomically (temp file, then mv): $1 stamp, $2 content. Never replaces an existing marker.
+marker_write() {
+  local dir=$ROOT/results/$ID tmp
+  [ -d "$dir" ] || return 0
+  [ ! -e "$dir/$1.done" ] || return 0
+  tmp=$dir/.$1.done.tmp.$$
+  printf '%s\n' "$2" >"$tmp" && mv "$tmp" "$dir/$1.done"
+}
+
+# After read_job: sets JOB_STATE (running, done or died) and JOB_STATUS (the marker content when done).
+job_probe() {
+  local m
+  JOB_STATUS=''
+  m=$(marker_read "$JOB_STAMP")
+  if [ -z "$m" ] && job_pid_valid "$JOB_PID"; then
+    JOB_STATE=running
+    return 0
+  fi
+  [ -n "$m" ] || m=$(marker_read "$JOB_STAMP")
+  if [ -n "$m" ]; then
+    JOB_STATE=done
+    JOB_STATUS=$m
+  else
+    JOB_STATE=died
+    JOB_STATUS=died
+  fi
+}
+
+# Runs in the job when it ends without its marker (a signal or an error): stops the group, then marker and lock.
+job_abort() {
+  local i=0 pgid leads=0
+  trap '' TERM INT PIPE
+  pgid=$(ps -o pgid= -p "$$" 2>/dev/null || true)
+  if [ "$(trim "$pgid")" = "$$" ]; then leads=1; fi
+  if [ "$leads" -eq 1 ]; then
+    kill -TERM -- "-$$" 2>/dev/null || true
+  elif [ -n "$CHILD" ]; then
+    kill -TERM "$CHILD" 2>/dev/null || true
+  fi
+  if [ -n "$CHILD" ]; then
+    while kill -0 "$CHILD" 2>/dev/null && [ "$i" -lt 30 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -KILL "$CHILD" 2>/dev/null || true
+    wait "$CHILD" 2>/dev/null || true
+    CHILD=''
+  fi
+  if [ "$leads" -eq 1 ]; then group_kill_others; fi
+  caffeinate_stop
+  # An error before xcodebuild ran is in the log (the job's stderr): give wait a summary that shows it.
+  if [ "$JOB_SIGNALLED" -eq 0 ] && [ -n "$XB_SUMMARY" ] && [ -f "$XB_LOG" ] && [ ! -e "$XB_SUMMARY" ]; then
+    write_summary || true
+  fi
+  lock_release
+  if [ "$JOB_SIGNALLED" -eq 1 ]; then marker_write "$JOB_STAMP" cancelled; else marker_write "$JOB_STAMP" 1; fi
 }
 
 # ---- simulator ----
@@ -508,62 +684,246 @@ cmd_screenshot() {
   echo "SHOT: $path"
 }
 
+# xb_prepare ACTION STAMP [TEST]...: sets XB_ARGS, XB_LOG, XB_SUMMARY, XB_XCRESULT. Needs ID, UDID and the config.
+xb_prepare() {
+  local action=$1 stamp=$2 only
+  shift 2
+  XB_LOG=$ROOT/results/$ID/$stamp.log
+  XB_SUMMARY=$ROOT/results/$ID/$stamp.summary
+  XB_XCRESULT=$ROOT/results/$ID/$stamp.xcresult
+  if [ -n "$CFG_WORKSPACE" ]; then
+    XB_ARGS=(-workspace "$CFG_WORKSPACE")
+  else
+    XB_ARGS=(-project "$CFG_PROJECT")
+  fi
+  XB_ARGS=("${XB_ARGS[@]}" -scheme "$CFG_SCHEME")
+  if [ -n "$CFG_TESTPLAN" ]; then
+    XB_ARGS=("${XB_ARGS[@]}" -testPlan "$CFG_TESTPLAN")
+  fi
+  XB_ARGS=("${XB_ARGS[@]}" -destination "id=$UDID" -derivedDataPath "$ROOT/derived/$ID" -resultBundlePath "$XB_XCRESULT")
+  for only in "$@"; do
+    XB_ARGS=("${XB_ARGS[@]}" "-only-testing:$only")
+  done
+  XB_ARGS=("${XB_ARGS[@]}" "$action")
+}
+
+write_summary() {
+  {
+    grep -F 'error:' "$XB_LOG" || true
+    grep -E 'Test Case .* failed|✘|failed \(' "$XB_LOG" || true
+    tail -n 40 "$XB_LOG"
+  } >"$XB_SUMMARY"
+}
+
+# print_result STAMP PASS|FAIL: the trimmed output of a finished run, the same for a foreground run and for wait.
+print_result() {
+  local stamp=$1
+  cat "$ROOT/results/$ID/$stamp.summary" 2>/dev/null || true
+  echo "STAMP: $stamp"
+  echo "LOG: $ROOT/results/$ID/$stamp.log"
+  echo "SUMMARY: $ROOT/results/$ID/$stamp.summary"
+  echo "XCRESULT: $ROOT/results/$ID/$stamp.xcresult"
+  echo "RESULT: $2"
+}
+
+# Starts the job (the internal verb __job in a fresh process: its $$ is the job pid, bash 3.2 has no BASHPID) in
+# its own process group, hands the lock to it and returns, so the exit trap of this process leaves it alone.
+# $1 action, $2 stamp, the rest test identifiers.
+start_detached() {
+  local action=$1 stamp=$2 only
+  local -a jobargs
+  shift 2
+  jobargs=("$action" "$stamp")
+  for only in "$@"; do
+    jobargs=("${jobargs[@]}" --only "$only")
+  done
+  set -m
+  (
+    trap '' HUP
+    export SSH_ORIGINAL_COMMAND=''
+    exec bash "$SELF" __job "$ID" "${jobargs[@]}"
+  ) </dev/null >/dev/null 2>&1 &
+  CHILD=$!
+  set +m
+  printf '%s\n' "$CHILD" >"$LOCK_DIR/pid.tmp"
+  mv "$LOCK_DIR/pid.tmp" "$LOCK_DIR/pid"
+  printf '%s %s %s\n' "$stamp" "$CHILD" "$(now)" >"$ROOT/state/$ID.job.tmp"
+  mv "$ROOT/state/$ID.job.tmp" "$ROOT/state/$ID.job"
+  CHILD=''
+  LOCK_HELD=0
+  echo "STAMP: $stamp"
+  echo "STARTED"
+}
+
 # build and test: $1 is the xcodebuild action, the rest are test identifiers for -only-testing.
 run_xcodebuild() {
   local action=$1
   shift
-  local work=$ROOT/work/$ID stamp log summary xcresult result only rc=0
+  local work=$ROOT/work/$ID stamp result rc=0
   lock_acquire
   load_config
   ensure_dirs
   ensure_sim
 
   stamp=$(date -u +%Y%m%dT%H%M%SZ)-$$
-  log=$ROOT/results/$ID/$stamp.log
-  summary=$ROOT/results/$ID/$stamp.summary
-  xcresult=$ROOT/results/$ID/$stamp.xcresult
+  if [ "$DETACH" -eq 1 ]; then
+    start_detached "$action" "$stamp" "$@"
+    return 0
+  fi
+  xb_prepare "$action" "$stamp" "$@"
 
-  local -a args
-  if [ -n "$CFG_WORKSPACE" ]; then
-    args=(-workspace "$CFG_WORKSPACE")
-  else
-    args=(-project "$CFG_PROJECT")
-  fi
-  args=("${args[@]}" -scheme "$CFG_SCHEME")
-  if [ -n "$CFG_TESTPLAN" ]; then
-    args=("${args[@]}" -testPlan "$CFG_TESTPLAN")
-  fi
-  args=("${args[@]}" -destination "id=$UDID" -derivedDataPath "$ROOT/derived/$ID" -resultBundlePath "$xcresult")
-  for only in "$@"; do
-    args=("${args[@]}" "-only-testing:$only")
-  done
-  args=("${args[@]}" "$action")
+  # caffeinate keeps the Mac awake for the run. It is a helper beside xcodebuild (not a wrapper, so xcodebuild's exit
+  # status is the one read below) and ends with this process.
+  caffeinate_start
 
   # In the background and waited for, so a signal runs the trap while xcodebuild still runs and the trap kills it.
   # Its own process group (set -m), so the trap can kill xcodebuild together with its helper processes.
   set -m
-  (cd "$work" && exec xcodebuild "${args[@]}") </dev/null >"$log" 2>&1 &
+  (cd "$work" && exec xcodebuild "${XB_ARGS[@]}") </dev/null >"$XB_LOG" 2>&1 &
   CHILD=$!
   set +m
   wait "$CHILD" || rc=$?
   CHILD=''
 
-  {
-    grep -F 'error:' "$log" || true
-    grep -E 'Test Case .* failed|✘|failed \(' "$log" || true
-    tail -n 40 "$log"
-  } >"$summary"
-
+  write_summary
   if [ "$rc" -eq 0 ]; then result=PASS; else result=FAIL; fi
   printf '%s %s\n' "$stamp" "$result" >"$ROOT/state/$ID.last"
 
-  cat "$summary"
-  echo "STAMP: $stamp"
-  echo "LOG: $log"
-  echo "SUMMARY: $summary"
-  echo "XCRESULT: $xcresult"
-  echo "RESULT: $result"
+  print_result "$stamp" "$result"
   [ "$result" = PASS ]
+}
+
+# __job ID ACTION STAMP [--only TEST]...: the detached job. Globals ID, DETACH is not used. $1 action, $2 stamp.
+cmd_job() {
+  local action=$1 stamp=$2 work=$ROOT/work/$ID i=0 rc=0 result
+  shift 2
+  LOCK_DIR=$ROOT/locks/$ID.lock
+  while [ "$(cat "$LOCK_DIR/pid" 2>/dev/null || true)" != "$$" ]; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || exit 1
+    sleep 0.1
+  done
+  LOCK_HELD=1
+  JOB=1
+  JOB_STAMP=$stamp
+  XB_LOG=$ROOT/results/$ID/$stamp.log
+  XB_SUMMARY=$ROOT/results/$ID/$stamp.summary
+  # The job's stderr goes to the log of its stamp, so an error before xcodebuild shows in what wait prints.
+  if [ -d "$ROOT/results/$ID" ]; then exec 2>>"$XB_LOG"; fi
+  install_traps
+  # An ssh drop must not end the job: HUP stays ignored.
+  trap '' HUP
+  load_config
+  read_udid
+  [ -n "$UDID" ] || die "no simulator for '$ID'"
+  xb_prepare "$action" "$stamp" "$@"
+  caffeinate_start
+  (cd "$work" && exec xcodebuild "${XB_ARGS[@]}") </dev/null >>"$XB_LOG" 2>&1 &
+  CHILD=$!
+  wait "$CHILD" || rc=$?
+  CHILD=''
+
+  write_summary
+  if [ "$rc" -eq 0 ]; then result=PASS; else result=FAIL; fi
+  printf '%s %s\n' "$stamp" "$result" >"$ROOT/state/$ID.last"
+  # The lock goes before the marker: a client that sees the marker can start the next job at once.
+  lock_release
+  marker_write "$stamp" "$rc"
+  JOB_DONE=1
+}
+
+cmd_wait() {
+  local stamp m start_t deadline now_t left
+  if [ -n "$WAIT_STAMP" ]; then
+    stamp=$WAIT_STAMP
+    m=$(marker_read "$stamp")
+    if [ -z "$m" ]; then
+      if ! read_job || [ "$JOB_STAMP" != "$stamp" ]; then die "no detached job for '$ID' with stamp '$stamp'"; fi
+    fi
+  else
+    read_job || die "no detached job for '$ID'"
+    stamp=$JOB_STAMP
+  fi
+  start_t=$(now)
+  deadline=$((start_t + WAIT_TIMEOUT))
+  while :; do
+    m=$(marker_read "$stamp")
+    if [ -z "$m" ] && ! job_pid_valid "$JOB_PID"; then
+      # The job may have written its marker between the two checks.
+      m=$(marker_read "$stamp")
+      if [ -z "$m" ]; then
+        echo "STAMP: $stamp"
+        echo "REASON: job died"
+        echo "RESULT: FAIL"
+        exit 1
+      fi
+    fi
+    case $m in
+      '') ;;
+      cancelled)
+        echo "STAMP: $stamp"
+        echo "REASON: cancelled"
+        echo "RESULT: FAIL"
+        exit 1
+        ;;
+      0)
+        print_result "$stamp" PASS
+        exit 0
+        ;;
+      *)
+        print_result "$stamp" FAIL
+        exit 1
+        ;;
+    esac
+    now_t=$(now)
+    if [ "$now_t" -ge "$deadline" ]; then
+      echo "STAMP: $stamp"
+      echo "RUNNING: elapsed $((now_t - JOB_START))s"
+      tail -n 5 "$ROOT/results/$ID/$stamp.log" 2>/dev/null || true
+      exit 5
+    fi
+    left=$((deadline - now_t))
+    if [ "$left" -ge 2 ]; then sleep 2; else sleep "$left"; fi
+  done
+}
+
+# Stops the newest detached job, only when its pid passes every check. The job's group gets the signals when the job leads
+# it; a job that is not the group leader gets them alone (its trap stops xcodebuild), never a group it does not lead.
+cmd_cancel() {
+  local lockpid i=0 stamp led=0
+  if ! read_job || [ -n "$(marker_read "$JOB_STAMP")" ]; then
+    echo "CANCEL: nothing running"
+    return 0
+  fi
+  lockpid=$(cat "$ROOT/locks/$ID.lock/pid" 2>/dev/null || true)
+  if [ "$lockpid" != "$JOB_PID" ] || [ "$JOB_PID" = "$$" ] || ! job_pid_valid "$JOB_PID"; then
+    echo "CANCEL: nothing running"
+    return 0
+  fi
+  stamp=$JOB_STAMP
+  if job_leads_group "$JOB_PID"; then led=1; fi
+  if [ "$led" -eq 1 ]; then kill -TERM -- "-$JOB_PID" 2>/dev/null || true; else kill -TERM "$JOB_PID" 2>/dev/null || true; fi
+  while pid_alive "$JOB_PID" && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if pid_alive "$JOB_PID"; then
+    if [ "$led" -eq 1 ]; then kill -KILL -- "-$JOB_PID" 2>/dev/null || true; else kill -KILL "$JOB_PID" 2>/dev/null || true; fi
+    i=0
+    while pid_alive "$JOB_PID" && [ "$i" -lt 20 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+  fi
+  # Helpers that ignored TERM: only a group the job led is ours to sweep.
+  if [ "$led" -eq 1 ] && kill -0 -- "-$JOB_PID" 2>/dev/null; then
+    kill -KILL -- "-$JOB_PID" 2>/dev/null || true
+  fi
+  marker_write "$stamp" cancelled || true
+  if [ "$(cat "$ROOT/locks/$ID.lock/pid" 2>/dev/null || true)" = "$JOB_PID" ]; then
+    rm -rf "${ROOT:?}/locks/${ID:?}.lock"
+  fi
+  echo "CANCELLED: $stamp"
 }
 
 cmd_build() {
@@ -632,6 +992,15 @@ cmd_status() {
   echo "LOCK: ${holder:-none}"
   [ ! -f "$ROOT/state/$ID.last" ] || last=$(cat "$ROOT/state/$ID.last")
   echo "LAST: $last"
+  if read_job; then
+    job_probe
+    case $JOB_STATE in
+      running) echo "JOB: $JOB_STAMP running pid $JOB_PID elapsed $(($(now) - JOB_START))s" ;;
+      *) echo "JOB: $JOB_STAMP finished $JOB_STATUS" ;;
+    esac
+  else
+    echo "JOB: none"
+  fi
 }
 
 cmd_clean() {
@@ -728,8 +1097,9 @@ main() {
       cmd_sync
       ;;
     build)
-      [ $# -eq 1 ] || usage_error "build ID"
+      { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --detach ]; }; } || usage_error "build ID [--detach]"
       need_id "$1"
+      [ $# -eq 1 ] || DETACH=1
       cmd_build
       ;;
     test)
@@ -738,7 +1108,12 @@ main() {
       shift
       only=()
       while [ $# -gt 0 ]; do
-        { [ "$1" = --only ] && [ $# -ge 2 ]; } || usage_error "test ID [--only TEST]..."
+        if [ "$1" = --detach ] && [ "$DETACH" -eq 0 ]; then
+          DETACH=1
+          shift
+          continue
+        fi
+        { [ "$1" = --only ] && [ $# -ge 2 ]; } || usage_error "test ID [--only TEST]... [--detach]"
         valid_test "$2" || usage_error "invalid test identifier"
         only=(${only[@]+"${only[@]}"} "$2")
         shift 2
@@ -776,6 +1151,55 @@ main() {
         SHOT_NAME=$2
       fi
       cmd_screenshot
+      ;;
+    wait)
+      [ $# -ge 1 ] || usage_error "wait ID [--timeout SECONDS] [--stamp STAMP]"
+      need_id "$1"
+      shift
+      local seen_timeout=0 seen_stamp=0
+      while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || usage_error "wait ID [--timeout SECONDS] [--stamp STAMP]"
+        case $1 in
+          --timeout)
+            [ "$seen_timeout" -eq 0 ] || usage_error "wait ID [--timeout SECONDS] [--stamp STAMP]"
+            valid_timeout "$2" || usage_error "invalid timeout (an integer from 1 to 540)"
+            WAIT_TIMEOUT=$((10#$2))
+            seen_timeout=1
+            ;;
+          --stamp)
+            [ "$seen_stamp" -eq 0 ] || usage_error "wait ID [--timeout SECONDS] [--stamp STAMP]"
+            valid_stamp "$2" || usage_error "invalid stamp"
+            WAIT_STAMP=$2
+            seen_stamp=1
+            ;;
+          *) usage_error "wait ID [--timeout SECONDS] [--stamp STAMP]" ;;
+        esac
+        shift 2
+      done
+      cmd_wait
+      ;;
+    cancel)
+      [ $# -eq 1 ] || usage_error "cancel ID"
+      need_id "$1"
+      cmd_cancel
+      ;;
+    __job)
+      # Internal: started by a detached build or test. A command string from ssh never reaches it.
+      [ -z "${SSH_ORIGINAL_COMMAND:-}" ] || usage_error "unknown verb"
+      [ $# -ge 3 ] || usage_error "unknown verb"
+      need_id "$1"
+      case $2 in build-for-testing | test) ;; *) usage_error "unknown verb" ;; esac
+      valid_stamp "$3" || usage_error "invalid stamp"
+      local jobaction=$2 jobstamp=$3
+      shift 3
+      only=()
+      while [ $# -gt 0 ]; do
+        { [ "$1" = --only ] && [ $# -ge 2 ]; } || usage_error "unknown verb"
+        valid_test "$2" || usage_error "invalid test identifier"
+        only=(${only[@]+"${only[@]}"} "$2")
+        shift 2
+      done
+      cmd_job "$jobaction" "$jobstamp" ${only[@]+"${only[@]}"}
       ;;
     status)
       [ $# -eq 1 ] || usage_error "status ID"

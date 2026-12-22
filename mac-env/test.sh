@@ -16,7 +16,7 @@ tmp=$(mktemp -d)
 bgpids=''
 cleanup() {
   local p
-  for p in $bgpids; do kill "$p" 2>/dev/null || true; done
+  for p in $bgpids; do kill -KILL -- "-$p" 2>/dev/null || kill "$p" 2>/dev/null || true; done
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -44,12 +44,14 @@ dead() { ! kill -0 "$1" 2>/dev/null; }
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/sim"
 export HOME=$tmp/home
 export PATH=$tmp/bin:$PATH
-export REC=$tmp/rec.log SIM_DIR=$tmp/sim LSOF_BUSY=$tmp/lsof.busy XB_PID_FILE=$tmp/xb.pid XB_CHILD_FILE=$tmp/xb.child
+export REC=$tmp/rec.log SIM_DIR=$tmp/sim LSOF_BUSY=$tmp/lsof.busy XB_PID_FILE=$tmp/xb.pid XB_CHILD_FILE=$tmp/xb.child XB_GATE=$tmp/xb.gate
 root=$HOME/.mac-env
 other_udid=BBBBBBBB-0000-0000-0000-000000000001
 
 # xcodebuild: records its argv and cwd and creates the result bundle. XB_MODE: pass (default), fail, slow (spawns a
-# grandchild sleep, its pid in XB_CHILD_FILE, like xcodebuild's helper processes).
+# grandchild sleep, its pid in XB_CHILD_FILE, like xcodebuild's helper processes), stubborn (like slow, but the helper
+# ignores TERM), gate and gatefail (like slow, but
+# logging progress and ending, with PASS or exit 65, once the file XB_GATE exists).
 cat >"$tmp/bin/xcodebuild" <<'EOF'
 #!/bin/sh
 echo "xcodebuild $*" >>"$REC"
@@ -89,6 +91,31 @@ case ${XB_MODE:-pass} in
     echo $! >"$XB_CHILD_FILE"
     echo $$ >"$XB_PID_FILE"
     wait
+    ;;
+  stubborn)
+    sh -c "trap '' TERM; exec sleep 30" &
+    echo $! >"$XB_CHILD_FILE"
+    echo $$ >"$XB_PID_FILE"
+    wait
+    ;;
+  gate | gatefail)
+    sleep 30 &
+    echo $! >"$XB_CHILD_FILE"
+    echo $$ >"$XB_PID_FILE"
+    echo "compiling line 1"
+    n=0
+    while [ ! -e "$XB_GATE" ] && [ "$n" -lt 600 ]; do
+      n=$((n + 1))
+      [ $((n % 5)) -ne 0 ] || echo "progress $n"
+      sleep 0.1
+    done
+    kill "$(cat "$XB_CHILD_FILE")" 2>/dev/null
+    if [ "$XB_MODE" = gatefail ]; then
+      echo "Foo.swift:1:1: error: boom"
+      exit 65
+    fi
+    echo "** TEST SUCCEEDED **"
+    exit 0
     ;;
 esac
 EOF
@@ -241,7 +268,7 @@ EOF
 chmod +x "$tmp/bin/"*
 
 reset_mac() {
-  rm -rf "$root" "$SIM_DIR" "$LSOF_BUSY" "$XB_PID_FILE" "$XB_CHILD_FILE"
+  rm -rf "$root" "$SIM_DIR" "$LSOF_BUSY" "$XB_PID_FILE" "$XB_CHILD_FILE" "$XB_GATE"
   mkdir -p "$SIM_DIR"
   echo "other-sim|$other_udid|Booted" >"$SIM_DIR/devices"
   : >"$REC"
@@ -415,7 +442,7 @@ set +e
 out=$(SSH_ORIGINAL_COMMAND='.mac-env/dispatch.sh status my-app' bash "$dispatch" clean other 2>/dev/null </dev/null)
 rc=$?
 set -e
-check "SSH_ORIGINAL_COMMAND wins over argv (a forced command ignores the client argv)" equals "$out" "$(printf 'WORKDIR: no\nSIM: none\nLOCK: none\nLAST: none')"
+check "SSH_ORIGINAL_COMMAND wins over argv (a forced command ignores the client argv)" equals "$out" "$(printf 'WORKDIR: no\nSIM: none\nLOCK: none\nLAST: none\nJOB: none')"
 
 # ---- .mac-env parsing ----
 
@@ -959,7 +986,7 @@ before=$(snapshot)
 run_d status st
 check "status reports a stale lock as none and does not clear it" equals "$(contains "$out" 'LOCK: none' && echo y)/$([ "$(snapshot)" = "$before" ] && echo same)" y/same
 run_d status never-synced
-check "status of an unknown id reports no workdir, no simulator" equals "$out" "$(printf 'WORKDIR: no\nSIM: none\nLOCK: none\nLAST: none')"
+check "status of an unknown id reports no workdir, no simulator" equals "$out" "$(printf 'WORKDIR: no\nSIM: none\nLOCK: none\nLAST: none\nJOB: none')"
 check "status of an unknown id creates nothing" test ! -e "$root/work/never-synced" -a ! -e "$root/state/never-synced.udid"
 
 # ---- sync ----
@@ -1276,17 +1303,24 @@ args=("$@")
 cmd=${args[$# - 1]}
 host=${args[$# - 2]}
 cat >"$d/stdin.$n"
-if [ -n "${STUB_DOWN_HOST:-}" ] && [ "$host" = "$STUB_DOWN_HOST" ]; then
+if [ -n "${STUB_DOWN_HOST:-}" ] && case " $STUB_DOWN_HOST " in *" $host "*) true ;; *) false ;; esac; then
   echo "${STUB_DOWN_MSG:-ssh: connect to host x port 22: Connection timed out}" >&2
   exit 255
 fi
 verb=''
+if [ "$cmd" = true ] && [ -f "$d/probe_fail" ] && [ "$(cat "$d/probe_fail")" -gt 0 ]; then
+  echo $(($(cat "$d/probe_fail") - 1)) >"$d/probe_fail"
+  [ ! -f "$d/sleep.probe" ] || sleep "$(cat "$d/sleep.probe")"
+  echo "${STUB_DOWN_MSG:-ssh: connect to host x port 22: Connection timed out}" >&2
+  exit 255
+fi
 case $cmd in
   true) verb=probe ;;
   'umask 077 && mkdir -p ~/.mac-env'*) verb=install ;;
   .mac-env/dispatch.sh*) set -- $cmd; verb=$2 ;;
 esac
 [ -z "$verb" ] || [ ! -f "$d/out.$verb" ] || cat "$d/out.$verb"
+[ -z "$verb" ] || [ ! -f "$d/sleep.$verb" ] || sleep "$(cat "$d/sleep.$verb")"
 if [ "$verb" = fetch ]; then
   set -- $cmd
   [ ! -f "$d/tar.$4" ] || cat "$d/tar.$4"
@@ -1302,6 +1336,8 @@ STUB
 chmod +x "$W/bin/ssh"
 export PATH=$W/bin:$PATH
 
+SA="-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+SC="$SA -o ConnectTimeout=15"
 reset_stub() { rm -rf "$W/stub"; mkdir -p "$W/stub"; }
 calls_count() { if [ -f "$W/stub/calls" ]; then wc -l <"$W/stub/calls" | tr -d " "; else echo 0; fi; }
 call_line() { sed -n "${1}p" "$W/stub/calls"; }
@@ -1383,19 +1419,19 @@ unset MAC_ENV_KEY
 reset_stub
 run_client --id my-app-main status
 assert_eq "status exit" 0 "$RC"
-assert_eq "argv without key" "-o BatchMode=yes u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+assert_eq "argv without key" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
 printf '' >"$W/key"
 printf 'ssh-ed25519 AAAATESTKEY comment\n' >"$W/key.pub"
 export MAC_ENV_KEY=$W/key
 run_client --id my-app-main status
-assert_eq "argv with key" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+assert_eq "argv with key" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes $SC u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
 run_client --id my-app-main sim reset
-assert_eq "sim argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh sim my-app-main reset" "$(last_call)"
+assert_eq "sim argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes $SC u@mac .mac-env/dispatch.sh sim my-app-main reset" "$(last_call)"
 run_client --id my-app-main run -- flag=1 x:y
-assert_eq "run argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh run my-app-main -- flag=1 x:y" "$(last_call)"
+assert_eq "run argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes $SC u@mac .mac-env/dispatch.sh run my-app-main -- flag=1 x:y" "$(last_call)"
 run_client --id my-app-main run -- -AppleLanguages en -x=1 --
 assert_eq "run with dash launch args exit" 0 "$RC"
-assert_eq "dash launch args argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh run my-app-main -- -AppleLanguages en -x=1 --" "$(last_call)"
+assert_eq "dash launch args argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes $SC u@mac .mac-env/dispatch.sh run my-app-main -- -AppleLanguages en -x=1 --" "$(last_call)"
 unset MAC_ENV_KEY
 
 # ---- remote exit code is passed through ----
@@ -1409,20 +1445,20 @@ reset_stub
 export MAC_ENV_HOST_FALLBACK=u@fallback
 STUB_DOWN_HOST=u@mac run_client --id my-app-main status
 assert_eq "fallback exit" 0 "$RC"
-assert_eq "fallback: primary probed" "-o BatchMode=yes -o ConnectTimeout=4 u@mac true" "$(call_line 1)"
-assert_eq "fallback: fallback probed" "-o BatchMode=yes -o ConnectTimeout=4 u@fallback true" "$(call_line 2)"
-assert_eq "fallback: real call on fallback" "-o BatchMode=yes u@fallback .mac-env/dispatch.sh status my-app-main" "$(call_line 3)"
+assert_eq "fallback: primary probed" "-o BatchMode=yes $SA -o ConnectTimeout=4 u@mac true" "$(call_line 1)"
+assert_eq "fallback: fallback probed" "-o BatchMode=yes $SA -o ConnectTimeout=4 u@fallback true" "$(call_line 2)"
+assert_eq "fallback: real call on fallback" "-o BatchMode=yes $SC u@fallback .mac-env/dispatch.sh status my-app-main" "$(call_line 3)"
 assert_contains "fallback notice" "fallback" "$ERR"
 
 reset_stub
 STUB_DOWN_HOST=u@mac STUB_DOWN_MSG='ssh: Permission denied (publickey).' run_client --id my-app-main status
-assert_eq "auth failure does not fall back" 1 "$RC"
+assert_eq "auth failure does not fall back, and exits 255" 255 "$RC"
 assert_eq "auth failure: one probe only" 1 "$(calls_count)"
 
 reset_stub
 run_client --id my-app-main status
 assert_eq "reachable primary: probe then call" 2 "$(calls_count)"
-assert_eq "reachable primary used" "-o BatchMode=yes u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+assert_eq "reachable primary used" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
 
 reset_stub
 echo 2 >"$W/stub/rc.probe"
@@ -1434,7 +1470,7 @@ reset_stub
 unset MAC_ENV_HOST
 export REMOTE_SESSION_HOST=r@remote-session REMOTE_SESSION_HOST_FALLBACK=r@rs-fallback
 STUB_DOWN_HOST=r@remote-session run_client --id my-app-main status
-assert_eq "REMOTE_SESSION_HOST default: fallback used" "-o BatchMode=yes r@rs-fallback .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+assert_eq "REMOTE_SESSION_HOST default: fallback used" "-o BatchMode=yes $SC r@rs-fallback .mac-env/dispatch.sh status my-app-main" "$(last_call)"
 unset REMOTE_SESSION_HOST REMOTE_SESSION_HOST_FALLBACK
 export MAC_ENV_HOST=u@mac
 
@@ -1475,11 +1511,11 @@ case $longid in *-) bad "long id has a trailing dash: [$longid]" ;; *) ok ;; esa
 git -C "$W/work/My_App.Repo" worktree add -q "$W/work/wt-dir" -b other
 reset_stub
 (cd "$W/work/wt-dir" && "$CLIENT" sync </dev/null >/dev/null 2>&1)
-assert_eq "worktree sync argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh sync wt-dir-other my-app-repo" "$(last_call)"
+assert_eq "worktree sync argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh sync wt-dir-other my-app-repo" "$(last_call)"
 reset_stub
 git -C "$W/work/My_App.Repo" checkout -q feature/Cool-Thing
 (cd "$W/work/My_App.Repo" && "$CLIENT" sync </dev/null >/dev/null 2>&1)
-assert_eq "main tree sync argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh sync my-app-repo-feature-cool-thing my-app-repo" "$(last_call)"
+assert_eq "main tree sync argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh sync my-app-repo-feature-cool-thing my-app-repo" "$(last_call)"
 
 # ---- install ----
 mkdir -p "$W/tree/bin" "$W/tree/mac-env"
@@ -1490,7 +1526,7 @@ reset_stub
 echo 'MAC_ENV_HOME=/Users/tester' >"$W/stub/out.install"
 OUT=$("$W/tree/bin/mac-env" install 2>"$W/err" </dev/null); RC=$?
 assert_eq "install without key exit" 0 "$RC"
-prefix="-o BatchMode=yes u@mac umask 077 && mkdir -p ~/.mac-env && cat > ~/.mac-env/dispatch.sh.tmp && chmod 700 ~/.mac-env/dispatch.sh.tmp && mv ~/.mac-env/dispatch.sh.tmp ~/.mac-env/dispatch.sh &&"
+prefix="-o BatchMode=yes $SC u@mac umask 077 && mkdir -p ~/.mac-env && cat > ~/.mac-env/dispatch.sh.tmp && chmod 700 ~/.mac-env/dispatch.sh.tmp && mv ~/.mac-env/dispatch.sh.tmp ~/.mac-env/dispatch.sh &&"
 assert_eq "install without key argv prefix" "$prefix" "$(last_call | cut -c1-"${#prefix}")"
 assert_eq "install sends the dispatcher on stdin" "$(cat "$W/tree/mac-env/dispatch.sh")" "$(cat "$W/stub/stdin.1")"
 assert_contains "install without key: message" "no restricted key" "$OUT"
@@ -1538,7 +1574,7 @@ REF=refs/mac-env/proj-main
 (cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
 assert_eq "first sync exit" 0 "$RC"
 assert_contains "first sync prints the remote line" "SYNCED: abc123" "$(cat "$W/out")"
-assert_eq "first sync argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh sync proj-main proj" "$(last_call)"
+assert_eq "first sync argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh sync proj-main proj" "$(last_call)"
 c1=$(git -C "$P" rev-parse -q --verify "$REF^{commit}" || true)
 [ -n "$c1" ] && ok || bad "ref $REF exists after a successful sync"
 assert_eq "first snapshot has no parent" 1 "$(git -C "$P" rev-list --parents -n 1 "$c1" | wc -w | tr -d ' ')"
@@ -1684,9 +1720,9 @@ assert_not_contains "no xcresult without the flag" "xcresult" "$OUT"
 assert_eq "log pulled" "full log" "$(cat "$W/out-dir/my-id/$STAMP/$STAMP.log")"
 assert_eq "summary pulled" "summary text" "$(cat "$W/stub/tarsrc/$STAMP.summary" 2>/dev/null || cat "$W/out-dir/my-id/$STAMP/$STAMP.summary")"
 assert_eq "build: 1 build + 2 fetch calls" 3 "$(calls_count)"
-assert_eq "build argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh build my-id" "$(call_line 1)"
-assert_eq "fetch log argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 2)"
-assert_eq "fetch summary argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 3)"
+assert_eq "build argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh build my-id" "$(call_line 1)"
+assert_eq "fetch log argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 2)"
+assert_eq "fetch summary argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 3)"
 
 reset_stub
 mk_tar "$W/stub/tar.log" "$STAMP.log" "full log"
@@ -1697,7 +1733,7 @@ echo 1 >"$W/stub/rc.test"
 rm -rf "$W/out-dir"
 run_client --id my-id test --only 'MyAppTests/FooTests/testBar' --only Other --xcresult
 assert_eq "failing test exit is the remote one" 1 "$RC"
-assert_eq "test argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh test my-id --only MyAppTests/FooTests/testBar --only Other" "$(call_line 1)"
+assert_eq "test argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh test my-id --only MyAppTests/FooTests/testBar --only Other" "$(call_line 1)"
 assert_contains "failure still pulls the log" "LOCAL: $W/out-dir/my-id/$STAMP/$STAMP.log" "$OUT"
 assert_contains "xcresult pulled with --xcresult" "LOCAL: $W/out-dir/my-id/$STAMP/$STAMP.xcresult" "$OUT"
 assert_file "xcresult content" "$W/out-dir/my-id/$STAMP/$STAMP.xcresult/Info/data"
@@ -1720,14 +1756,272 @@ mk_tar "$W/stub/tar.shot" "shots/home.png" "pngdata"
 printf 'SHOT: /Users/tester/.mac-env/results/my-id/shots/home.png\n' >"$W/stub/out.screenshot"
 run_client --id my-id screenshot --name home
 assert_eq "screenshot exit" 0 "$RC"
-assert_eq "screenshot argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh screenshot my-id --name home" "$(call_line 1)"
-assert_eq "screenshot fetch argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh fetch my-id shot home" "$(call_line 2)"
+assert_eq "screenshot argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh screenshot my-id --name home" "$(call_line 1)"
+assert_eq "screenshot fetch argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id shot home" "$(call_line 2)"
 localpng=$(printf '%s\n' "$OUT" | sed -n 's/^LOCAL: //p' | head -n 1)
 assert_eq "screenshot LOCAL file content" "pngdata" "$(cat "$localpng" 2>/dev/null)"
 assert_contains "screenshot lands under the id dir" "$W/out-dir/my-id/" "$localpng"
 reset_stub
 run_client --id my-id screenshot
-assert_eq "screenshot without name argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh screenshot my-id" "$(call_line 1)"
+assert_eq "screenshot without name argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh screenshot my-id" "$(call_line 1)"
+unset MAC_ENV_OUT
+
+# ---- keepalive, detached jobs, wait, cancel ----
+export MAC_ENV_OUT=$W/out-dir2
+wait_calls() { grep -c 'dispatch.sh wait' "$W/stub/calls" || true; }
+fill_pull_stub() {
+  mk_tar "$W/stub/tar.log" "$STAMP.log" "full log"
+  mk_tar "$W/stub/tar.summary" "$STAMP.summary" "summary text"
+  mk_tar "$W/stub/tar.xcresult" "$STAMP.xcresult" dir
+}
+
+# every client ssh call carries both keepalive options, the probe and the fetches included
+reset_stub
+export MAC_ENV_HOST_FALLBACK=u@fallback
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.build"
+run_client --id my-id build
+assert_eq "keepalive: build exit" 0 "$RC"
+assert_eq "keepalive: probe, build and two fetches" 4 "$(calls_count)"
+for i in 1 2 3 4; do
+  assert_contains "keepalive: call $i has ServerAliveInterval" "-o ServerAliveInterval=15 " "$(call_line "$i")"
+  assert_contains "keepalive: call $i has ServerAliveCountMax" "-o ServerAliveCountMax=4 " "$(call_line "$i")"
+done
+reset_stub
+run_client --id my-id status
+run_client --id my-id sim boot
+run_client --id my-id cancel
+unset MAC_ENV_HOST_FALLBACK
+for i in 1 2 3 4 5 6; do
+  assert_contains "keepalive: status, sim, cancel call $i has both options" "-o ServerAliveInterval=15 -o ServerAliveCountMax=4 " "$(call_line "$i")"
+done
+
+# detached start: the flag reaches the dispatcher, nothing is pulled
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nSTARTED\n' "$STAMP" >"$W/stub/out.build"
+run_client --id my-id build --detach
+assert_eq "build --detach exit" 0 "$RC"
+assert_eq "build --detach argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh build my-id --detach" "$(call_line 1)"
+assert_contains "build --detach passes STAMP through" "STAMP: $STAMP" "$OUT"
+assert_contains "build --detach passes STARTED through" "STARTED" "$OUT"
+assert_not_contains "build --detach prints no LOCAL line" "LOCAL:" "$OUT"
+assert_eq "build --detach: no fetch call" 1 "$(calls_count)"
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nSTARTED\n' "$STAMP" >"$W/stub/out.test"
+run_client --id my-id test --only X --detach
+assert_eq "test --detach exit" 0 "$RC"
+assert_eq "test --only X --detach argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh test my-id --only X --detach" "$(call_line 1)"
+assert_contains "test --detach passes STARTED through" "STARTED" "$OUT"
+assert_eq "test --detach: no fetch call" 1 "$(calls_count)"
+
+# wait: still running
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRUNNING: elapsed 12s\nlast log line\n' "$STAMP" >"$W/stub/out.wait"
+echo 5 >"$W/stub/rc.wait"
+run_client --id my-id wait
+assert_eq "wait running exit" 5 "$RC"
+assert_contains "wait running passes RUNNING through" "RUNNING: elapsed 12s" "$OUT"
+assert_eq "wait running: no fetch call" 1 "$(calls_count)"
+assert_eq "wait running: no retry" 1 "$(wait_calls)"
+
+# wait: finished
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+run_client --id my-id wait
+assert_eq "wait PASS exit" 0 "$RC"
+assert_eq "wait PASS: wait, fetch log, fetch summary" 3 "$(calls_count)"
+assert_eq "wait argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id" "$(call_line 1)"
+assert_eq "wait PASS fetch log argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 2)"
+assert_eq "wait PASS fetch summary argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 3)"
+assert_contains "wait PASS LOCAL log" "LOCAL: $W/out-dir2/my-id/$STAMP/$STAMP.log" "$OUT"
+assert_not_contains "wait PASS: no xcresult without the flag" "xcresult" "$OUT"
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+run_client --id my-id wait --xcresult
+assert_eq "wait --xcresult exit" 0 "$RC"
+assert_eq "wait --xcresult: wait and three fetches" 4 "$(calls_count)"
+assert_eq "wait --xcresult fetch argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id xcresult $STAMP" "$(call_line 4)"
+assert_contains "wait --xcresult LOCAL" "LOCAL: $W/out-dir2/my-id/$STAMP/$STAMP.xcresult" "$OUT"
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: FAIL\n' "$STAMP" >"$W/stub/out.wait"
+echo 1 >"$W/stub/rc.wait"
+run_client --id my-id wait
+assert_eq "wait FAIL exit" 1 "$RC"
+assert_eq "wait FAIL still fetches log and summary" 3 "$(calls_count)"
+assert_contains "wait FAIL LOCAL summary" "LOCAL: $W/out-dir2/my-id/$STAMP/$STAMP.summary" "$OUT"
+for reason in cancelled 'job died'; do
+  reset_stub
+  fill_pull_stub
+  printf 'STAMP: %s\nREASON: %s\nRESULT: FAIL\n' "$STAMP" "$reason" >"$W/stub/out.wait"
+  echo 1 >"$W/stub/rc.wait"
+  run_client --id my-id wait --xcresult
+  assert_eq "wait REASON $reason exit" 1 "$RC"
+  assert_contains "wait REASON $reason passes through" "REASON: $reason" "$OUT"
+  assert_eq "wait REASON $reason: no fetch call" 1 "$(calls_count)"
+done
+
+# wait argv: --timeout and --stamp only when given
+reset_stub
+run_client --id my-id wait --timeout 30
+assert_eq "wait --timeout argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --timeout 30" "$(call_line 1)"
+run_client --id my-id wait --stamp "$STAMP"
+assert_eq "wait --stamp argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --stamp $STAMP" "$(call_line 2)"
+run_client --id my-id wait --stamp "$STAMP" --timeout 540
+assert_eq "wait --stamp --timeout argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --timeout 540 --stamp $STAMP" "$(call_line 3)"
+run_client --id my-id wait --timeout 1
+assert_eq "wait --timeout 1 argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --timeout 1" "$(call_line 4)"
+
+# wait retries once on ssh exit 255
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n0\n' >"$W/stub/rc.wait"
+run_client --id my-id wait
+assert_eq "wait retry: exit" 0 "$RC"
+assert_eq "wait retry: exactly two wait calls" 2 "$(wait_calls)"
+assert_eq "wait retry: two waits and two fetches" 4 "$(calls_count)"
+assert_eq "wait retry: both attempts use the same argv" "$(call_line 1)" "$(call_line 2)"
+assert_contains "wait retry: notice on stderr" "retrying" "$ERR"
+assert_eq "wait retry: fetch log after the retry" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 3)"
+assert_eq "wait retry: fetch summary after the retry" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 4)"
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n255\n' >"$W/stub/rc.wait"
+run_client --id my-id wait
+assert_eq "wait 255 twice: exit 255" 255 "$RC"
+assert_eq "wait 255 twice: two wait calls and nothing else" 2 "$(calls_count)"
+assert_eq "wait 255 twice: both are wait calls" 2 "$(wait_calls)"
+assert_contains "wait 255 twice: notice on stderr" "retrying" "$ERR"
+# the retry carries the rest of the wait time, never a fresh full timeout
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n0\n' >"$W/stub/rc.wait"
+echo 1.2 >"$W/stub/sleep.wait"
+run_client --id my-id wait
+assert_eq "wait retry after elapsed time: exit" 0 "$RC"
+assert_eq "wait retry after elapsed time: two wait calls" 2 "$(wait_calls)"
+assert_eq "wait retry after elapsed time: the first call has no timeout" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id" "$(call_line 1)"
+rt=$(call_line 2 | sed -n 's/.* --timeout \([0-9]*\)$/\1/p')
+assert_eq "wait retry after elapsed time: the timeout is the rest, below the default" y "$([ -n "$rt" ] && [ "$rt" -lt 240 ] && [ "$rt" -ge 237 ] && echo y)"
+reset_stub
+fill_pull_stub
+printf '255\n0\n' >"$W/stub/rc.wait"
+echo 1.2 >"$W/stub/sleep.wait"
+run_client --id my-id wait --timeout 100 --stamp "$STAMP"
+rt=$(call_line 2 | sed -n 's/.* --timeout \([0-9]*\)\( .*\)\{0,1\}$/\1/p')
+assert_eq "wait retry with --timeout: one timeout, the rest of 100" y "$([ -n "$rt" ] && [ "$rt" -lt 100 ] && [ "$rt" -ge 97 ] && echo y)"
+assert_eq "wait retry with --timeout: the stamp is kept" 1 "$(call_line 2 | grep -c -- "--stamp $STAMP")"
+assert_eq "wait retry with --timeout: --timeout appears once" 1 "$(call_line 2 | grep -o -- '--timeout' | wc -l | tr -d ' ')"
+reset_stub
+printf '255\n0\n' >"$W/stub/rc.wait"
+echo 1.2 >"$W/stub/sleep.wait"
+run_client --id my-id wait --timeout 1
+assert_eq "wait 255 with the time used up: exit 255" 255 "$RC"
+assert_eq "wait 255 with the time used up: no retry" 1 "$(wait_calls)"
+assert_not_contains "wait 255 with the time used up: no retry notice" "retrying once" "$ERR"
+
+# no host answered is a connection failure (255), not a build failure
+reset_stub
+export MAC_ENV_HOST_FALLBACK=u@fallback
+STUB_DOWN_HOST='u@mac u@fallback' run_client --id my-id status
+assert_eq "both hosts down: exit 255" 255 "$RC"
+assert_contains "both hosts down: message" "no host answered" "$ERR"
+assert_eq "both hosts down: only the two probes" 2 "$(calls_count)"
+
+# wait retries the probe once, within the wait time budget
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+echo 2 >"$W/stub/probe_fail"
+echo 1.2 >"$W/stub/sleep.probe"
+run_client --id my-id wait --timeout 100 --stamp "$STAMP"
+assert_eq "wait probe retry: exit per the wait call" 0 "$RC"
+assert_eq "wait probe retry: one wait call" 1 "$(wait_calls)"
+assert_contains "wait probe retry: notice" "probing once more" "$ERR"
+rt=$(call_line 4 | sed -n 's/.* --timeout \([0-9]*\)\( .*\)\{0,1\}$/\1/p')
+assert_eq "wait probe retry: the wait timeout is reduced" y "$([ -n "$rt" ] && [ "$rt" -lt 100 ] && [ "$rt" -ge 94 ] && echo y)"
+reset_stub
+fill_pull_stub
+echo 4 >"$W/stub/probe_fail"
+run_client --id my-id wait
+assert_eq "wait probe fails twice: exit 255" 255 "$RC"
+assert_eq "wait probe fails twice: four probes, no wait call" 4 "$(calls_count)"
+assert_eq "wait probe fails twice: no wait call" 0 "$(wait_calls)"
+reset_stub
+echo 1 >"$W/stub/probe_fail"
+STUB_DOWN_MSG='ssh: Permission denied (publickey).' run_client --id my-id wait
+assert_eq "wait non-network probe failure: exit 255" 255 "$RC"
+assert_eq "wait non-network probe failure: one probe, no retry" 1 "$(calls_count)"
+reset_stub
+STUB_DOWN_HOST='u@mac u@fallback' run_client --id my-id build
+assert_eq "non-wait verb, both hosts down: exit 255" 255 "$RC"
+assert_eq "non-wait verb, both hosts down: two probes, no retry" 2 "$(calls_count)"
+assert_not_contains "non-wait verb, both hosts down: no retry notice" "probing once more" "$ERR"
+unset MAC_ENV_HOST_FALLBACK
+
+# a REASON line before the last STAMP is log text, not a reason
+reset_stub
+fill_pull_stub
+printf 'REASON: from the log\nSTAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+run_client --id my-id wait
+assert_eq "REASON before STAMP: exit" 0 "$RC"
+assert_eq "REASON before STAMP: the results are pulled" 3 "$(calls_count)"
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nREASON: job died\nRESULT: FAIL\n' "$STAMP" >"$W/stub/out.wait"
+echo 1 >"$W/stub/rc.wait"
+run_client --id my-id wait
+assert_eq "REASON after STAMP: nothing is pulled" 1 "$(calls_count)"
+
+# --xcresult belongs on wait
+refuse "build --detach --xcresult" --id my-id build --detach --xcresult
+refuse "test --xcresult --detach" --id my-id test --xcresult --detach
+assert_contains "detach --xcresult: the message names wait" "pass it to wait" "$ERR"
+
+for v in build 'build --detach' 'test --detach' status cancel; do
+  reset_stub
+  vb=$(printf '%s' "$v" | cut -d' ' -f1)
+  echo 255 >"$W/stub/rc.$vb"
+  run_client --id my-id $v
+  assert_eq "[$v] 255 exit is passed through" 255 "$RC"
+  assert_eq "[$v] 255 is not retried" 1 "$(calls_count)"
+  assert_not_contains "[$v] 255 prints no retry notice" "retrying" "$ERR"
+done
+
+# validation: nothing reaches ssh
+reset_stub
+for v in abc 0 541 007 -1 1.5 '' 9999 '5 0'; do
+  refuse "wait --timeout [$v]" --id my-id wait --timeout "$v"
+done
+refuse "wait --timeout without value" --id my-id wait --timeout
+refuse "wait --timeout twice" --id my-id wait --timeout 5 --timeout 6
+for v in bad '' '20260101T000000Z' '20260101T000000Z-1;id' '../x' '-x'; do
+  refuse "wait --stamp [$v]" --id my-id wait --stamp "$v"
+done
+refuse "wait --stamp without value" --id my-id wait --stamp
+refuse "wait --stamp twice" --id my-id wait --stamp "$STAMP" --stamp "$STAMP"
+refuse "wait unknown option" --id my-id wait --bogus
+refuse "wait extra argument" --id my-id wait extra
+refuse "build --detach twice" --id my-id build --detach --detach
+refuse "test --detach twice" --id my-id test --detach --detach
+refuse "cancel with an argument" --id my-id cancel extra
+
+# cancel
+reset_stub
+printf 'CANCELLED: %s\n' "$STAMP" >"$W/stub/out.cancel"
+run_client --id my-id cancel
+assert_eq "cancel exit" 0 "$RC"
+assert_eq "cancel argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh cancel my-id" "$(call_line 1)"
+assert_eq "cancel output passes through" "CANCELLED: $STAMP" "$OUT"
+assert_eq "cancel makes one call" 1 "$(calls_count)"
 unset MAC_ENV_OUT
 
 # ---- tunnel ----
@@ -1741,9 +2035,9 @@ assert_eq "tunnel down when not up is ok" 0 "$RC"
 
 run_client tunnel up
 assert_eq "tunnel up exit" 0 "$RC"
-assert_eq "port-free 7001 first" "-o BatchMode=yes u@mac .mac-env/dispatch.sh port-free 7001" "$(call_line 1)"
-assert_eq "port-free 7002 second" "-o BatchMode=yes u@mac .mac-env/dispatch.sh port-free 7002" "$(call_line 2)"
-assert_eq "tunnel ssh argv" "-N -o ExitOnForwardFailure=yes -o BatchMode=yes -R 127.0.0.1:7001:127.0.0.1:7001 -R 127.0.0.1:7002:127.0.0.1:7002 u@mac" "$(call_line 3)"
+assert_eq "port-free 7001 first" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh port-free 7001" "$(call_line 1)"
+assert_eq "port-free 7002 second" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh port-free 7002" "$(call_line 2)"
+assert_eq "tunnel ssh argv" "-N -o ExitOnForwardFailure=yes -o BatchMode=yes $SC -R 127.0.0.1:7001:127.0.0.1:7001 -R 127.0.0.1:7002:127.0.0.1:7002 u@mac" "$(call_line 3)"
 assert_file "pid file" "$tdir/tunnel.pid"
 mode=$(stat -c %a "$tdir" 2>/dev/null || stat -f %Lp "$tdir")
 assert_eq "tunnel dir mode" 700 "$mode"
@@ -1796,8 +2090,8 @@ reset_stub
 export MAC_ENV_KEY=$W/key
 run_client tunnel up
 assert_eq "keyed tunnel exit" 0 "$RC"
-assert_eq "keyed port-free" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh port-free 7001" "$(call_line 1)"
-assert_eq "keyed tunnel argv" "-N -o ExitOnForwardFailure=yes -i $W/key -o IdentitiesOnly=yes -o BatchMode=yes -R 127.0.0.1:7001:127.0.0.1:7001 -R 127.0.0.1:7002:127.0.0.1:7002 u@mac" "$(call_line 3)"
+assert_eq "keyed port-free" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes $SC u@mac .mac-env/dispatch.sh port-free 7001" "$(call_line 1)"
+assert_eq "keyed tunnel argv" "-N -o ExitOnForwardFailure=yes -i $W/key -o IdentitiesOnly=yes -o BatchMode=yes $SC -R 127.0.0.1:7001:127.0.0.1:7001 -R 127.0.0.1:7002:127.0.0.1:7002 u@mac" "$(call_line 3)"
 run_client tunnel down
 pid=$(cat "$W/stub/tunnel.stubpid")
 for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
@@ -2145,6 +2439,418 @@ STUB
   echo "$passes $fails" >"$tmp/e2e.counts"
 )
 read -r passes fails <"$tmp/e2e.counts"
+
+# ---- detached jobs: build --detach, wait, cancel, status ----
+
+jp_of() { awk '{print $2}' "$root/state/$1.job"; }
+reg_job() { bgpids="$bgpids $(jp_of "$1")"; }
+gone() {
+  local i=0
+  while [ -e "$1" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ ! -e "$1" ]
+}
+pgid_of() { ps -o pgid= -p "$1" | tr -d ' '; }
+
+# a detached build returns at once; the job leads its own group and holds the lock
+reset_mac
+mkwork dj
+XB_MODE=gate
+t0=$(date +%s)
+run_d build dj --detach
+t1=$(date +%s)
+stamp=$(stamp_of "$out")
+check "detach: returns within 3 s while the build runs on" test "$((t1 - t0))" -lt 3
+check "detach: exit 0 and exactly STAMP then STARTED" equals "$rc/$out" "0/$(printf 'STAMP: %s\nSTARTED' "$stamp")"
+jp=$(jp_of dj)
+reg_job dj
+check "detach: the job state file holds STAMP PID START_EPOCH" test -n "$(grep -E "^$stamp $jp [0-9]+$" "$root/state/dj.job" || true)"
+check "detach: the lock pid is the job pid" equals "$(cat "$root/locks/dj.lock/pid")" "$jp"
+check "detach: the job is alive and is not the dispatcher (the stamp carries the dispatcher pid)" equals "$(kill -0 "$jp" && echo alive)/$([ "${stamp##*-}" != "$jp" ] && echo y)" alive/y
+check "detach: the job leads its own process group" equals "$(pgid_of "$jp")" "$jp"
+check "detach: xcodebuild started" wait_for "$XB_PID_FILE"
+check "detach: the stand-in is in the job's group (no group of its own)" equals "$(pgid_of "$(cat "$XB_PID_FILE")")" "$jp"
+check "detach: the log has output" contains "$(cat "$root/results/dj/$stamp.log")" "compiling line 1"
+size1=$(size_of "$root/results/dj/$stamp.log")
+sleep 1.5
+check "detach: the log grows while the build runs" test "$(size_of "$root/results/dj/$stamp.log")" -gt "$size1"
+check "detach: no marker, no summary yet" test ! -e "$root/results/dj/$stamp.done" -a ! -e "$root/results/dj/$stamp.summary"
+run_d status dj
+check "detach: status shows the running job and the lock" equals "$(contains "$out" "JOB: $stamp running pid $jp elapsed" && contains "$out" "LOCK: $jp" && echo y)" y
+run_d clean dj
+check "detach: clean is refused while the job runs (exit 4)" equals "$rc/$(contains "$err" "locked by pid $jp" && echo y)" 4/y
+run_d sync dj somerepo
+check "detach: sync is refused while the job runs (exit 4)" equals "$rc" 4
+run_d build dj
+check "detach: a second build is refused while the job runs (exit 4)" equals "$rc" 4
+run_d build dj --detach
+check "detach: a second detached build is refused (exit 4)" equals "$rc" 4
+run_d wait dj --timeout 1
+check "wait: a running job gives exit 5" equals "$rc" 5
+check "wait: prints STAMP, RUNNING with the elapsed time, then the last log lines" equals "$(printf '%s\n' "$out" | head -n 2 | sed -E 's/[0-9]+s$/Ns/')" "$(printf 'STAMP: %s\nRUNNING: elapsed Ns' "$stamp")"
+check "wait: the log tail follows RUNNING" contains "$(printf '%s\n' "$out" | tail -n +3)" "progress"
+check "wait: a timeout is not a failure of the job (nothing finished)" test ! -e "$root/results/dj/$stamp.done"
+touch "$XB_GATE"
+check "detach: the marker appears" wait_for "$root/results/dj/$stamp.done"
+check "detach: the marker holds the exit status" equals "$(cat "$root/results/dj/$stamp.done")" 0
+check "detach: the summary and the result bundle exist with the marker" test -f "$root/results/dj/$stamp.summary" -a -d "$root/results/dj/$stamp.xcresult"
+check "detach: state/ID.last is updated" equals "$(cat "$root/state/dj.last")" "$stamp PASS"
+check "detach: the lock is released at the end" gone "$root/locks/dj.lock"
+check "detach: the job process ended" dead "$jp"
+check "detach: no marker temp file is left" equals "$(ls -A "$root/results/dj" | grep -c 'tmp' || true)" 0
+run_d wait dj
+check "wait: a finished job gives exit 0 and RESULT: PASS" equals "$rc/$(last_line "$out")" "0/RESULT: PASS"
+check "wait: prints the same trailer as a foreground run" equals "$(printf '%s\n' "$out" | tail -n 5)" \
+  "$(printf 'STAMP: %s\nLOG: %s\nSUMMARY: %s\nXCRESULT: %s\nRESULT: PASS' "$stamp" "$root/results/dj/$stamp.log" "$root/results/dj/$stamp.summary" "$root/results/dj/$stamp.xcresult")"
+check "wait: prints the summary contents first" contains "$out" "** TEST SUCCEEDED **"
+run_d wait dj --timeout 540 --stamp "$stamp"
+check "wait: --timeout 540 and --stamp are accepted, in any order" equals "$rc/$(last_line "$out")" "0/RESULT: PASS"
+run_d wait dj --stamp "$stamp" --timeout 5
+check "wait: --stamp before --timeout" equals "$rc" 0
+run_d status dj
+check "status: a finished job shows its status" contains "$out" "JOB: $stamp finished 0"
+run_d cancel dj
+check "cancel: nothing running after the job ended" equals "$rc/$out" "0/CANCEL: nothing running"
+run_d clean dj
+check "clean works again once the job ended" equals "$rc" 0
+
+# a failing job
+reset_mac
+mkwork dj
+XB_MODE=gatefail
+touch "$XB_GATE"
+run_d build dj --detach
+stamp=$(stamp_of "$out")
+reg_job dj
+check "fail: the marker appears" wait_for "$root/results/dj/$stamp.done"
+check "fail: marker content is the exit status" equals "$(cat "$root/results/dj/$stamp.done")" 65
+run_d wait dj --timeout 30
+check "fail: wait gives exit 1 and RESULT: FAIL" equals "$rc/$(last_line "$out")" "1/RESULT: FAIL"
+check "fail: wait prints the error lines" contains "$out" "error: boom"
+check "fail: state/ID.last records FAIL" equals "$(cat "$root/state/dj.last")" "$stamp FAIL"
+run_d status dj
+check "fail: status shows the failed status" contains "$out" "JOB: $stamp finished 65"
+
+# a detached test passes its -only-testing flags
+reset_mac
+mkwork dj
+XB_MODE=pass
+run_d test dj --only MyAppTests/testA --detach --only Other
+stamp=$(stamp_of "$out")
+reg_job dj
+check "detach test: --detach between --only pairs is accepted" equals "$rc/$(last_line "$out")" "0/STARTED"
+check "detach test: the job finishes" wait_for "$root/results/dj/$stamp.done"
+check "detach test: xcodebuild argv" contains "$(rec_line 'xcodebuild -')" "-only-testing:MyAppTests/testA -only-testing:Other test"
+run_d test dj --detach --detach
+check "detach test: a second --detach is a usage error" equals "$rc" 2
+run_d build dj --detach --detach
+check "detach build: a second --detach is a usage error" equals "$rc" 2
+run_d build dj --nope
+check "detach build: another flag is a usage error" equals "$rc" 2
+
+# wait validation
+reset_mac
+mkwork dj
+for bad in abc 0 541 1.5 -1 '' 00000 99999; do
+  set +e
+  out=$(bash "$dispatch" wait dj --timeout "$bad" 2>"$tmp/err" </dev/null)
+  rc=$?
+  set -e
+  check "wait: --timeout '$bad' is a usage error" equals "$rc" 2
+done
+run_d wait dj --timeout
+check "wait: --timeout without a value is a usage error" equals "$rc" 2
+run_d wait dj --timeout 5 --timeout 6
+check "wait: a repeated --timeout is a usage error" equals "$rc" 2
+run_d wait dj --stamp nonsense
+check "wait: an invalid stamp is a usage error" equals "$rc" 2
+run_d wait dj --bogus 5
+check "wait: an unknown flag is a usage error" equals "$rc" 2
+run_d wait 'bad id'
+check "wait: an invalid id is a usage error" equals "$rc" 2
+before=$(snapshot)
+run_d wait dj
+check "wait: no job at all gives exit 1 and a message" equals "$rc/$err" "1/mac-env: no detached job for 'dj'"
+run_d wait dj --stamp 20250101T000000Z-1
+check "wait: an unknown stamp gives exit 1" equals "$rc/$(contains "$err" "no detached job for 'dj'" && echo y)" 1/y
+check "wait: read-only, nothing changed under ~/.mac-env" equals "$(snapshot)" "$before"
+
+# a wait that dies does not stop the job
+reset_mac
+mkwork dj
+XB_MODE=gate
+run_d build dj --detach
+stamp=$(stamp_of "$out")
+jp=$(jp_of dj)
+reg_job dj
+bash "$dispatch" wait dj --timeout 60 >"$tmp/wait.out" 2>&1 </dev/null &
+wpid=$!
+bgpids="$bgpids $wpid"
+sleep 1
+kill -TERM "$wpid"
+set +e
+wait "$wpid"
+set -e
+check "killed wait: the job keeps running" kill -0 "$jp"
+check "killed wait: the lock is still held by the job" equals "$(cat "$root/locks/dj.lock/pid")" "$jp"
+touch "$XB_GATE"
+run_d wait dj --timeout 30
+check "killed wait: a second wait still gets the result" equals "$rc/$(last_line "$out")" "0/RESULT: PASS"
+
+# cancel kills the job and its helper processes and leaves the lock free
+reset_mac
+mkwork dj
+mkwork other
+XB_MODE=gate
+XB_PID_FILE=$tmp/dj.xpid XB_CHILD_FILE=$tmp/dj.child run_d build dj --detach
+stamp=$(stamp_of "$out")
+jp=$(jp_of dj)
+reg_job dj
+XB_PID_FILE=$tmp/other.xpid XB_CHILD_FILE=$tmp/other.child run_d build other --detach
+ostamp=$(stamp_of "$out")
+ojp=$(jp_of other)
+reg_job other
+check "cancel: both stand-ins started" wait_for "$tmp/other.child"
+check "cancel: the first stand-in started" wait_for "$tmp/dj.child"
+xpid=$(cat "$tmp/dj.xpid")
+gpid=$(cat "$tmp/dj.child")
+run_d cancel dj
+check "cancel: prints CANCELLED with the stamp, exit 0" equals "$rc/$out" "0/CANCELLED: $stamp"
+check "cancel: the job is gone" dead "$jp"
+check "cancel: the xcodebuild stand-in is gone" dead "$xpid"
+check "cancel: its helper process is gone" dead "$gpid"
+check "cancel: the marker says cancelled" equals "$(cat "$root/results/dj/$stamp.done")" cancelled
+check "cancel: the lock is free" test ! -e "$root/locks/dj.lock"
+run_d wait dj
+check "cancel: wait prints REASON: cancelled, exit 1" equals "$rc/$out" "1/$(printf 'STAMP: %s\nREASON: cancelled\nRESULT: FAIL' "$stamp")"
+run_d status dj
+check "cancel: status shows finished cancelled" contains "$out" "JOB: $stamp finished cancelled"
+run_d cancel dj
+check "cancel: a second cancel is idempotent" equals "$rc/$out" "0/CANCEL: nothing running"
+check "cancel on id A leaves the job of id B running" equals "$(kill -0 "$ojp" && echo alive)/$(cat "$root/locks/other.lock/pid")" "alive/$ojp"
+check "cancel on id A leaves the stand-in of id B alive" kill -0 "$(cat "$tmp/other.child")"
+check "cancel on id A writes no marker for id B" test ! -e "$root/results/other/$ostamp.done"
+run_d cancel never-ran
+check "cancel: an id that never ran has nothing to cancel" equals "$rc/$out" "0/CANCEL: nothing running"
+# a state file naming a live process that is not a job of this id is never killed
+sleep 60 &
+victim=$!
+bgpids="$bgpids $victim"
+printf '%s %s %s\n' 20250101T000000Z-1 "$victim" "$(date +%s)" >"$root/state/never-ran.job"
+mkdir -p "$root/locks/never-ran.lock"
+echo "$victim" >"$root/locks/never-ran.lock/pid"
+run_d cancel never-ran
+check "cancel: a pid that is not a job of this id is not killed" equals "$rc/$out/$(kill -0 "$victim" && echo alive)" "0/CANCEL: nothing running/alive"
+run_d wait never-ran --timeout 1
+check "wait: a job file whose pid is not a job of this id reads as died" equals "$rc/$(contains "$out" 'REASON: job died' && echo y)" 1/y
+# the job file of A names the pid of B's job: A's cancel does not touch B
+printf '%s %s %s\n' 20250101T000001Z-2 "$ojp" "$(date +%s)" >"$root/state/dj.job"
+run_d cancel dj
+check "cancel: the pid must match the lock of A, so the job of B is not killed" equals "$rc/$out/$(kill -0 "$ojp" && echo alive)" "0/CANCEL: nothing running/alive"
+touch "$XB_GATE"
+run_d wait other --timeout 30
+check "cancel: the job of B still finishes with PASS" equals "$rc/$(last_line "$out")" "0/RESULT: PASS"
+
+# a job killed with KILL leaves no marker
+reset_mac
+mkwork dj
+XB_MODE=gate
+run_d build dj --detach
+stamp=$(stamp_of "$out")
+jp=$(jp_of dj)
+reg_job dj
+check "kill: the stand-in started" wait_for "$XB_PID_FILE"
+kill -KILL -- "-$jp"
+sleep 0.3
+run_d wait dj --timeout 30
+check "kill: wait prints REASON: job died, exit 1" equals "$rc/$out" "1/$(printf 'STAMP: %s\nREASON: job died\nRESULT: FAIL' "$stamp")"
+check "kill: there is no marker" test ! -e "$root/results/dj/$stamp.done"
+run_d status dj
+check "kill: status shows died" contains "$out" "JOB: $stamp finished died"
+check "kill: the stale lock shows as none" contains "$out" "LOCK: none"
+XB_MODE=pass
+run_d build dj
+check "kill: a new build reaps the stale lock and passes" equals "$rc" 0
+
+# forced-command path
+reset_mac
+mkwork dj
+XB_MODE=gate
+touch "$XB_GATE"
+ssh_d __job dj build-for-testing 20250101T000000Z-1
+check "forced command: the internal verb is refused (exit 2)" equals "$rc/$(contains "$err" 'unknown verb' && echo y)" 2/y
+check "forced command: the refused verb started nothing" test ! -e "$root/locks/dj.lock" -a ! -e "$root/state/dj.job"
+run_d __job dj bogus 20250101T000000Z-1
+check "internal verb: an unknown action is refused (exit 2)" equals "$rc" 2
+run_d __job dj build-for-testing notastamp
+check "internal verb: an invalid stamp is refused (exit 2)" equals "$rc" 2
+run_d __job 'bad id' build-for-testing 20250101T000000Z-1
+check "internal verb: an invalid id is refused (exit 2)" equals "$rc" 2
+run_d __job dj build-for-testing 20250101T000000Z-1 --only 'a;b'
+check "internal verb: an invalid test identifier is refused (exit 2)" equals "$rc" 2
+ssh_d build dj --detach
+stamp=$(stamp_of "$out")
+reg_job dj
+check "forced command: build --detach works and the job runs without the command string" equals "$rc/$(last_line "$out")" "0/STARTED"
+ssh_d wait dj --timeout 30
+check "forced command: wait returns the result" equals "$rc/$(last_line "$out")" "0/RESULT: PASS"
+ssh_d status dj
+check "forced command: status shows the job" contains "$out" "JOB: $stamp finished 0"
+rm -f "$XB_GATE"
+ssh_d test dj --only MyAppTests/testA --detach
+stamp=$(stamp_of "$out")
+reg_job dj
+check "forced command: test --detach works" equals "$rc/$(last_line "$out")" "0/STARTED"
+ssh_d cancel dj
+check "forced command: cancel works" equals "$rc/$out" "0/CANCELLED: $stamp"
+ssh_d wait dj --timeout 5 --stamp "$stamp"
+check "forced command: wait --stamp works" equals "$rc/$(last_line "$out")" "1/RESULT: FAIL"
+ssh_d wait dj --timeout 0
+check "forced command: a bad timeout is refused" equals "$rc" 2
+
+# caffeinate: absent, then a recording stub on PATH
+reset_mac
+mkwork dj
+XB_MODE=pass
+run_d build dj
+check "caffeinate absent: a foreground build runs xcodebuild directly" equals "$(rec_count caffeinate)/$rc" 0/0
+run_d build dj --detach
+stamp=$(stamp_of "$out")
+reg_job dj
+wait_for "$root/results/dj/$stamp.done" || true
+check "caffeinate absent: a detached build runs without it" equals "$(rec_count caffeinate)/$(cat "$root/results/dj/$stamp.done")" 0/0
+mkdir -p "$tmp/cafe"
+cat >"$tmp/cafe/caffeinate" <<'EOF'
+#!/bin/sh
+echo "caffeinate $*" >>"$REC"
+[ "$1" = -i ] && shift
+if [ "$1" = -w ]; then
+  while kill -0 "$2" 2>/dev/null; do sleep 0.2; done
+  exit 0
+fi
+exec "$@"
+EOF
+chmod +x "$tmp/cafe/caffeinate"
+oldpath=$PATH
+PATH=$tmp/cafe:$PATH
+: >"$REC"
+run_d build dj
+stamp=$(stamp_of "$out")
+check "caffeinate present: a foreground build does not wrap xcodebuild" equals "$rc/$(rec_count 'caffeinate -i xcodebuild')" 0/0
+check "caffeinate present: a foreground build starts caffeinate -i -w on the dispatcher pid" equals "$(rec_line 'caffeinate -i -w')" "caffeinate -i -w ${stamp##*-}"
+check "caffeinate present: xcodebuild ran once with its flags" equals "$(rec_count 'xcodebuild -workspace MyApp.xcworkspace -scheme MyApp')" 1
+i=0
+while ps -eo command= | grep -q "[c]affeinate -i -w ${stamp##*-}" && [ "$i" -lt 50 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+check "caffeinate present: the helper ends with the foreground run" equals "$(ps -eo command= | grep -c "[c]affeinate -i -w ${stamp##*-}" || true)" 0
+XB_MODE=fail
+run_d build dj
+check "caffeinate present: a foreground FAIL is still exit 1 with RESULT: FAIL" equals "$rc/$(last_line "$out")" "1/RESULT: FAIL"
+XB_MODE=pass
+: >"$REC"
+XB_MODE=gate
+rm -f "$XB_GATE" "$XB_PID_FILE"
+run_d build dj --detach
+stamp=$(stamp_of "$out")
+jp=$(jp_of dj)
+reg_job dj
+check "caffeinate present: the detached job started" wait_for "$XB_PID_FILE"
+check "caffeinate present: the recorded arguments" equals "$(rec_line 'caffeinate -i -w')" "caffeinate -i -w $jp"
+check "caffeinate present: xcodebuild itself is not wrapped in the job" equals "$(rec_count 'caffeinate -i xcodebuild')" 0
+check "caffeinate present: the lock pid is still the job pid" equals "$(cat "$root/locks/dj.lock/pid")" "$jp"
+check "caffeinate present: the helper is in the job's group" test -n "$(ps -eo pgid=,command= | grep -F "caffeinate -i -w $jp" | grep -v grep | awk -v p="$jp" '$1 == p' || true)"
+touch "$XB_GATE"
+check "caffeinate present: the job ends" wait_for "$root/results/dj/$stamp.done"
+i=0
+while ps -eo command= | grep -q "[c]affeinate -i -w $jp" && [ "$i" -lt 50 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+check "caffeinate present: the helper ends with the job" equals "$(ps -eo command= | grep -c "[c]affeinate -i -w $jp" || true)" 0
+PATH=$oldpath
+
+# the job holds no descriptor of its caller
+reset_mac
+mkwork dj
+XB_MODE=gate
+t0=$(date +%s)
+held=$(bash "$dispatch" build dj --detach </dev/null 2>&1)
+t1=$(date +%s)
+reg_job dj
+check "detach: a capturing caller returns at once (the job keeps no stdout or stderr)" test "$((t1 - t0))" -lt 3
+check "detach: the captured output ends with STARTED" equals "$(printf '%s\n' "$held" | tail -n 1)" STARTED
+touch "$XB_GATE"
+run_d wait dj --timeout 30
+check "detach: the job finished after its caller ended" equals "$rc" 0
+
+# cancel sweeps what ignores TERM
+reset_mac
+mkwork dj
+XB_MODE=stubborn
+rm -f "$tmp/dj.child" "$tmp/dj.xpid"
+XB_PID_FILE=$tmp/dj.xpid XB_CHILD_FILE=$tmp/dj.child run_d build dj --detach
+stamp=$(stamp_of "$out")
+jp=$(jp_of dj)
+reg_job dj
+check "stubborn: the helper started" wait_for "$tmp/dj.child"
+i=0
+while [ ! -s "$tmp/dj.child" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+hp=$(cat "$tmp/dj.child")
+bgpids="$bgpids $hp"
+check "stubborn: the helper is in the job's group" equals "$(pgid_of "$hp")" "$jp"
+run_d cancel dj
+check "stubborn cancel: CANCELLED, exit 0" equals "$rc/$out" "0/CANCELLED: $stamp"
+i=0
+while kill -0 "$hp" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+check "stubborn cancel: the helper that ignores TERM is dead" dead "$hp"
+check "stubborn cancel: the job is dead" dead "$jp"
+check "stubborn cancel: marker cancelled and lock free" equals "$(cat "$root/results/dj/$stamp.done")/$([ -e "$root/locks/dj.lock" ] && echo held || echo free)" cancelled/free
+
+# a job that is not the leader of its process group still waits and cancels, and no foreign group is signalled
+reset_mac
+mkwork dj
+mkdir -p "$root/results/dj" "$root/state" "$root/locks/dj.lock"
+stamp=20250101T000000Z-77
+bash -c 'while :; do sleep 1; done; :' __job dj build-for-testing "$stamp" &
+npid=$!
+bgpids="$bgpids $npid"
+sleep 60 &
+sibling=$!
+bgpids="$bgpids $sibling"
+printf '%s %s %s\n' "$stamp" "$npid" "$(date +%s)" >"$root/state/dj.job"
+echo "$npid" >"$root/locks/dj.lock/pid"
+check "not leader: the stand-in is in the group of the test, not a leader" test "$(pgid_of "$npid")" != "$npid"
+run_d wait dj --timeout 2
+check "not leader: wait reports it running (exit 5)" equals "$rc/$(contains "$out" 'RUNNING: elapsed' && echo y)" 5/y
+run_d status dj
+check "not leader: status shows it running" contains "$out" "JOB: $stamp running pid $npid"
+run_d cancel dj
+check "not leader: cancel works" equals "$rc/$out" "0/CANCELLED: $stamp"
+set +e
+wait "$npid" 2>/dev/null
+set -e
+check "not leader: the job pid got TERM" dead "$npid"
+check "not leader: a process of the same foreign group survives" kill -0 "$sibling"
+check "not leader: the marker says cancelled" equals "$(cat "$root/results/dj/$stamp.done")" cancelled
+kill "$sibling" 2>/dev/null || true
+
+# an error before xcodebuild reaches the log and wait's output
+reset_mac
+mkwork dj
+mkdir -p "$root/results/dj" "$root/state" "$root/locks/dj.lock"
+stamp=20250101T000000Z-88
+set +e
+bash -c 'echo $$ >"$1/jobpid"; echo $$ >"$1/home/.mac-env/locks/dj.lock/pid"; exec bash "$2" __job dj build-for-testing "$3"' _ "$tmp" "$dispatch" "$stamp" >/dev/null 2>&1 </dev/null
+set -e
+check "early failure: the error is in the log" contains "$(cat "$root/results/dj/$stamp.log")" "no simulator for 'dj'"
+check "early failure: the marker says 1 and the lock is free" equals "$(cat "$root/results/dj/$stamp.done")/$([ -e "$root/locks/dj.lock" ] && echo held || echo free)" 1/free
+printf '%s %s %s\n' "$stamp" "$(cat "$tmp/jobpid")" "$(date +%s)" >"$root/state/dj.job"
+run_d wait dj --timeout 5
+check "early failure: wait shows the reason, then RESULT: FAIL" equals "$rc/$(contains "$out" "no simulator for 'dj'" && echo y)/$(last_line "$out")" "1/y/RESULT: FAIL"
 
 # ---- add new sections above this line ----
 
