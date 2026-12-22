@@ -32,14 +32,16 @@ usage: mac-env [--id ID] VERB ...
   run [-- ARG...]               install and launch the built app, print its bundle id
   screenshot [--name N]         take a screenshot and pull the png
   status                        workdir, simulator, lock and last result
-  clean                         remove the workdir, results and simulator (refused while locked)
+  clean [--packages]            remove the workdir, results and simulator (refused while locked); --packages also removes
+                                the repo's shared Swift package cache (refused while another id of the repo holds a lock)
   install                       copy mac-env/dispatch.sh to the Mac; print the authorized_keys line
   tunnel up|down|status         reverse ssh tunnel for MAC_ENV_TUNNEL_PORTS
 
 ID defaults to <repo dir>-<branch> from the current git repo. The exit code is the remote verb's
 (0 pass, 1 failure, 2 usage, 3 sync prerequisite missing, 4 locked, 5 wait: job still running,
 call wait again, 255 could not reach the Mac or ssh failed; only wait retries: once for the probe and once for
-the wait call, within its time budget; other verbs never retry). A long or cold build must use --detach, then wait: a foreground call can outlive
+the wait call, within its time budget, on the fallback host when the primary stopped answering; other verbs never
+retry). A host counts as answering only when a probe command completes (any exit but 255). A long or cold build must use --detach, then wait: a foreground call can outlive
 the caller's tool timeout. --detach prints STAMP and STARTED and pulls nothing.
 
 Environment (set it in ~/.localrc):
@@ -125,6 +127,8 @@ PROBE_RETRIED=0
 WAIT_T0=$SECONDS
 TMP=''
 SSH_OPTS=()
+SSH_ALIVE=()
+PROBE_ERR=''
 
 load_config() {
   MM_HOST=${MAC_ENV_HOST:-${REMOTE_SESSION_HOST:-}}
@@ -157,46 +161,46 @@ build_opts() {
 }
 
 # ConnectTimeout=15 bounds the connect and the banner exchange (ServerAlive starts only after login). ssh keeps the first
-# value of an option, so the default is added only when the caller passes its own (the host probe passes 4).
+# value of an option, so a default is added only when the caller passes its own (the host probe passes
+# ConnectTimeout=4 and short ServerAlive values, wait passes 5 and 3 through SSH_ALIVE).
 mm_ssh() {
   build_opts
   local arg
-  local -a connect=(-o ConnectTimeout=15)
+  local -a interval=(-o ServerAliveInterval=15) count=(-o ServerAliveCountMax=4) connect=(-o ConnectTimeout=15)
   for arg in "$@"; do
-    case $arg in ConnectTimeout=*) connect=() ;; esac
+    case $arg in
+      ServerAliveInterval=*) interval=() ;;
+      ServerAliveCountMax=*) count=() ;;
+      ConnectTimeout=*) connect=() ;;
+    esac
   done
-  command ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+  command ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes ${interval[@]+"${interval[@]}"} ${count[@]+"${count[@]}"} \
     ${connect[@]+"${connect[@]}"} "$@"
 }
 
-connect_failure() {
-  case $1 in
-    *'timed out'* | *'No route'* | *'Connection refused'* | *'Could not resolve'* | *'Network is unreachable'* | *'Host is down'*) return 0 ;;
-  esac
-  return 1
+# Probes HOST with a real command. Only a completed command counts as an answer: any exit but 255 means the remote
+# command ran to its end (the forced command of a restricted key rejects the probe with its own exit code). Exit 255
+# (refused, timed out, stalled after login, auth failed) is no answer. ServerAlive bounds a probe that stalls after login.
+probe_host() {
+  local rc=0
+  PROBE_ERR=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 -o ServerAliveInterval=2 -o ServerAliveCountMax=2 "$1" true 2>&1 </dev/null) || rc=$?
+  PROBE_ERR=${PROBE_ERR//$'\r'/}
+  [ "$rc" -ne 255 ]
 }
 
-# Probes the primary host once, only when a fallback exists. Only a connect failure (ssh exit 255
-# with a network error) moves to the fallback; any other exit means the host answered (the forced
-# command of a restricted key rejects the probe with its own exit code).
+# Probes the primary host once, only when a fallback exists; no answer moves to the fallback.
 resolve_host() {
   [ "$HOST_RESOLVED" = 0 ] || return 0
   HOST_RESOLVED=1
   [ -n "$MM_FALLBACK" ] || return 0
   [ -n "$MM_PRIMARY" ] || MM_PRIMARY=$MM_HOST
 
-  local err rc=0 fallback_err fallback_rc=0
-  err=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 "$MM_HOST" true 2>&1 </dev/null) || rc=$?
-  err=${err//$'\r'/}
-  if [ "$rc" -ne 255 ]; then return 0; fi
-  if ! connect_failure "$err"; then
-    echo "mac-env: $MM_HOST: $err" >&2
-    exit 255
-  fi
+  local err fallback_err
+  if probe_host "$MM_HOST"; then return 0; fi
+  err=$PROBE_ERR
 
-  fallback_err=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 "$MM_FALLBACK" true 2>&1 </dev/null) || fallback_rc=$?
-  fallback_err=${fallback_err//$'\r'/}
-  if [ "$fallback_rc" -eq 255 ]; then
+  if ! probe_host "$MM_FALLBACK"; then
+    fallback_err=$PROBE_ERR
     echo "mac-env: no host answered. $MM_HOST: $err; $MM_FALLBACK: $fallback_err" >&2
     # wait only: one more probe round, while the wait time budget lasts
     if [ "${RETRY_255:-0}" = 1 ] && [ "$PROBE_RETRIED" = 0 ] && [ $((${WAIT_TIMEOUT:-240} - (SECONDS - WAIT_T0))) -ge 1 ]; then
@@ -213,6 +217,23 @@ resolve_host() {
   echo "mac-env: the primary host did not answer, using the fallback $MM_HOST" >&2
 }
 
+# After a wait call died with 255: the dead host is never probed for a way back. A dead primary (it passed a probe, then
+# stalled) hands over to a fallback that answers, else the retry stays on the primary. A dead fallback hands back to a
+# primary that answers, else the retry stays on the fallback. Without a fallback nothing changes.
+reselect_host() {
+  [ -n "$MM_FALLBACK" ] || return 0
+  local dead=$MM_HOST target
+  if [ "$dead" = "$MM_PRIMARY" ]; then
+    if ! probe_host "$MM_FALLBACK"; then return 0; fi
+    target=$MM_FALLBACK
+  else
+    if ! probe_host "$MM_PRIMARY"; then return 0; fi
+    target=$MM_PRIMARY
+  fi
+  MM_HOST=$target
+  echo "mac-env: the connection to $dead failed during wait, switching to $target" >&2
+}
+
 # remote VERB ARG...: the remote command string is the dispatcher path plus the tokens.
 remote() {
   local cmd=.mac-env/dispatch.sh token
@@ -220,7 +241,7 @@ remote() {
     case $token in '' | *[[:space:]]*) fail "internal error: bad remote token '$token'" ;; esac
     cmd="$cmd $token"
   done
-  mm_ssh "$MM_HOST" "$cmd"
+  mm_ssh ${SSH_ALIVE[@]+"${SSH_ALIVE[@]}"} "$MM_HOST" "$cmd"
 }
 
 ensure_tmp() {
@@ -353,8 +374,8 @@ pull_one() {
 }
 
 # run_and_pull KIND VERB ARG...: KIND is build (build/test/wait) or shot (screenshot). With RETRY_255=1
-# an ssh exit 255 (connection failure) is retried once with the rest of the wait time (the requested timeout or the
-# default 240 s, minus what the first attempt used; none left, no retry); only the last attempt's output is parsed.
+# an ssh exit 255 (connection failure) is retried once, on the other host when that one answers, with the rest of the wait time (the requested timeout or the
+# default 240 s, minus what the first attempt and the probe used; none left, no retry); only the last attempt's output is parsed.
 # Build results are pulled only for a finished job: a final RESULT: PASS|FAIL line, a valid STAMP
 # and exit 0 or 1. A detached start (STARTED), a wait that timed out (exit 5) and a cancelled or
 # dead job (REASON:, nothing to pull) pull nothing.
@@ -370,25 +391,28 @@ run_and_pull() {
   if [ "$rc" -eq 255 ] && [ "${RETRY_255:-0}" = 1 ]; then
     elapsed=$((SECONDS - t0))
     remaining=$((${WAIT_TIMEOUT:-240} - elapsed))
+    if [ "$remaining" -ge 1 ]; then
+      reselect_host
+      elapsed=$((SECONDS - t0))
+      remaining=$((${WAIT_TIMEOUT:-240} - elapsed))
+    fi
     if [ "$remaining" -lt 1 ]; then
       echo "mac-env: the connection failed and the wait time is used up" >&2
     else
-      retry=("$@")
-      if [ "$elapsed" -gt 0 ]; then
-        retry=()
-        for arg in "$@"; do
-          if [ "$skip" = 1 ]; then skip=0; continue; fi
-          if [ "$arg" = --timeout ]; then skip=1; continue; fi
-          retry+=("$arg")
-        done
-        retry+=(--timeout "$remaining")
-      fi
+      retry=()
+      for arg in "$@"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        if [ "$arg" = --timeout ]; then skip=1; continue; fi
+        retry+=("$arg")
+      done
+      retry+=(--timeout "$remaining")
       echo "mac-env: the connection failed, retrying once" >&2
       remote "${retry[@]}" </dev/null | tee "$TMP/out"
       rc=${PIPESTATUS[0]}
     fi
   fi
   set -e
+  SSH_ALIVE=()
 
   while IFS= read -r line; do
     line=${line//$'\r'/}
@@ -552,6 +576,7 @@ cmd_tunnel() {
 
 ID=''
 XCRESULT=0
+PACKAGES=0
 DETACH=0
 WAIT_TIMEOUT=''
 WAIT_STAMP=''
@@ -569,7 +594,15 @@ parse_verb_args() {
   local verb=$1
   shift
   case $verb in
-    sync | status | clean | install | cancel) no_extra "$@" ;;
+    sync | status | install | cancel) no_extra "$@" ;;
+    clean)
+      if [ $# -gt 0 ]; then
+        [ "$1" = --packages ] || usage_error "unknown option '$1' for clean"
+        PACKAGES=1
+        shift
+        no_extra "$@"
+      fi
+      ;;
     wait)
       while [ $# -gt 0 ]; do
         case $1 in
@@ -699,6 +732,7 @@ main() {
       require_config
       WAIT_T0=$SECONDS
       RETRY_255=1
+      SSH_ALIVE=(-o ServerAliveInterval=5 -o ServerAliveCountMax=3)
       resolve_host
       local -a wargs=(wait "$ID")
       if [ "$PROBE_RETRIED" = 1 ]; then
@@ -741,10 +775,19 @@ main() {
         remote run "$ID" </dev/null
       fi
       ;;
-    status | clean)
+    clean)
       require_config
       resolve_host
-      remote "$verb" "$ID" </dev/null
+      if [ "$PACKAGES" = 1 ]; then
+        remote clean "$ID" --packages </dev/null
+      else
+        remote clean "$ID" </dev/null
+      fi
+      ;;
+    status)
+      require_config
+      resolve_host
+      remote status "$ID" </dev/null
       ;;
   esac
 }

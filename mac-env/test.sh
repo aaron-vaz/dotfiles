@@ -42,6 +42,8 @@ dead() { ! kill -0 "$1" 2>/dev/null; }
 # ---- fake HOME, shims, records ----
 
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/sim"
+# The stub xcodebuild records the git variables it sees; the host's own value must not leak into the default cases.
+unset GIT_SSH_COMMAND GIT_TERMINAL_PROMPT
 export HOME=$tmp/home
 export PATH=$tmp/bin:$PATH
 export REC=$tmp/rec.log SIM_DIR=$tmp/sim LSOF_BUSY=$tmp/lsof.busy XB_PID_FILE=$tmp/xb.pid XB_CHILD_FILE=$tmp/xb.child XB_GATE=$tmp/xb.gate
@@ -56,6 +58,8 @@ cat >"$tmp/bin/xcodebuild" <<'EOF'
 #!/bin/sh
 echo "xcodebuild $*" >>"$REC"
 echo "xcodebuild-cwd $PWD" >>"$REC"
+echo "GIT_TERMINAL_PROMPT=${GIT_TERMINAL_PROMPT-unset} GIT_SSH_COMMAND=${GIT_SSH_COMMAND-unset}" >>"$REC.env"
+echo "GIT_CONFIG_GLOBAL=${GIT_CONFIG_GLOBAL-unset} GIT_SSH=${GIT_SSH-unset}" >>"$REC.env2"
 prev=''
 for a in "$@"; do
   if [ "$prev" = -resultBundlePath ]; then
@@ -272,6 +276,7 @@ reset_mac() {
   mkdir -p "$SIM_DIR"
   echo "other-sim|$other_udid|Booted" >"$SIM_DIR/devices"
   : >"$REC"
+  : >"$REC.env"
   XB_MODE=pass
   export XB_MODE
 }
@@ -1249,6 +1254,163 @@ for n in '.hidden' '-x' 'a..b' 'a b' 'a/b' "$(printf 'n%.0s' $(seq 1 61))"; do
 done
 check "refused screenshots never reached simctl" equals "$(rec_count 'simctl io')" 0
 
+# ---- git environment and shared package cache ----
+
+default_ssh='ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
+reset_mac
+mkwork gitenv
+: >"$REC.env2"
+run_d build gitenv
+check "foreground build: git fails fast by default" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=$default_ssh"
+: >"$REC.env"
+run_d build gitenv --detach
+check "detached build starts" equals "$rc" 0
+run_d wait gitenv --timeout 30
+check "detached build ends with PASS" equals "$rc" 0
+check "detached job: git fails fast by default" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=$default_ssh"
+: >"$REC.env"
+set +e
+out=$(GIT_SSH_COMMAND='ssh -p 2222' bash "$dispatch" build gitenv 2>"$tmp/err" </dev/null)
+rc=$?
+set -e
+check "a preset GIT_SSH_COMMAND is kept (foreground)" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=ssh -p 2222"
+: >"$REC.env"
+set +e
+out=$(GIT_SSH_COMMAND='ssh -p 2222' bash "$dispatch" build gitenv --detach 2>"$tmp/err" </dev/null)
+set -e
+run_d wait gitenv --timeout 30
+check "a preset GIT_SSH_COMMAND is kept (detached)" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=ssh -p 2222"
+check "the dispatcher leaves GIT_CONFIG_GLOBAL and GIT_SSH as the suite set them" equals "$(sort -u "$REC.env2")" "GIT_CONFIG_GLOBAL=/dev/null GIT_SSH=unset"
+: >"$REC.env"
+set +e
+out=$(GIT_SSH=/bin/true bash "$dispatch" build gitenv 2>"$tmp/err" </dev/null)
+set -e
+check "a preset GIT_SSH gets no default GIT_SSH_COMMAND" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=unset"
+check "a preset GIT_SSH is passed on unchanged" equals "$(tail -n 1 "$REC.env2")" "GIT_CONFIG_GLOBAL=/dev/null GIT_SSH=/bin/true"
+printf '[core]\n\tsshCommand = ssh -p 2222\n' >"$tmp/gitcfg-ssh"
+: >"$REC.env"
+set +e
+out=$(GIT_CONFIG_GLOBAL="$tmp/gitcfg-ssh" bash "$dispatch" build gitenv 2>"$tmp/err" </dev/null)
+set -e
+check "a core.sshCommand in the git config gets no default GIT_SSH_COMMAND" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=unset"
+: >"$REC.env"
+set +e
+out=$(GIT_CONFIG_SYSTEM="$tmp/gitcfg-ssh" bash "$dispatch" build gitenv 2>"$tmp/err" </dev/null)
+set -e
+check "a core.sshCommand in the system git config gets no default GIT_SSH_COMMAND" equals "$(cat "$REC.env")" "GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=unset"
+
+# the package cache: state/ID.repo is written by sync and read by every xcodebuild job
+reset_mac
+mkwork appa
+sync_d appa myrepo "$tmp/full1.bundle"
+mkwork appa
+check "sync records the repo of the id" equals "$(cat "$root/state/appa.repo")" myrepo
+check "sync leaves no temp file for the repo state" test ! -e "$root/state/appa.repo.tmp"
+run_d build appa
+check "build passes the shared package cache dir" contains "$(rec_line 'xcodebuild -')" "-clonedSourcePackagesDirPath $root/packages/myrepo build-for-testing"
+check "the package cache dir exists" test -d "$root/packages/myrepo"
+check "derived data stays per id" contains "$(rec_line 'xcodebuild -')" "-derivedDataPath $root/derived/appa "
+: >"$REC"
+run_d test appa --only MyAppTests/FooTests/testBar
+check "test passes the shared package cache dir" contains "$(rec_line 'xcodebuild -')" "-clonedSourcePackagesDirPath $root/packages/myrepo -only-testing:MyAppTests/FooTests/testBar test"
+: >"$REC"
+run_d build appa --detach
+run_d wait appa --timeout 30
+check "a detached job passes the shared package cache dir" contains "$(rec_line 'xcodebuild -')" "-clonedSourcePackagesDirPath $root/packages/myrepo"
+
+reset_mac
+mkwork oldid
+run_d build oldid
+stamp=$(stamp_of "$out")
+check "an id without state/ID.repo still builds" equals "$rc" 0
+check "an id without state/ID.repo gets no package cache flag" lacks "$(rec_line 'xcodebuild -')" "-clonedSourcePackagesDirPath"
+check "the log notes that the package cache is not shared" contains "$(cat "$root/results/oldid/$stamp.log")" "package cache is not shared"
+check "no packages dir is created without a repo" test ! -e "$root/packages"
+: >"$REC"
+run_d build oldid --detach
+stamp=$(stamp_of "$out")
+run_d wait oldid --timeout 30
+check "a detached job without state/ID.repo has no flag and a note in the log" equals "$(rec_count -clonedSourcePackagesDirPath)/$(grep -c 'package cache is not shared' "$root/results/oldid/$stamp.log")" 0/1
+
+# clean: the shared cache survives a plain clean, --packages removes it unless another id of the repo is busy
+mk_pkg_ids() {
+  reset_mac
+  mkwork pa
+  mkwork pb
+  mkwork pc
+  run_d build pa
+  run_d build pb
+  run_d build pc
+  mkdir -p "$root/packages/repo-x/checkouts" "$root/packages/repo-y/checkouts"
+  echo x >"$root/packages/repo-x/checkouts/f"
+  echo repo-x >"$root/state/pa.repo"
+  echo repo-x >"$root/state/pb.repo"
+  echo repo-y >"$root/state/pc.repo"
+}
+mk_pkg_ids
+run_d clean pa
+check "plain clean exits 0" equals "$rc" 0
+check "plain clean leaves the shared package cache" test -f "$root/packages/repo-x/checkouts/f"
+check "plain clean removes state/ID.repo" test ! -e "$root/state/pa.repo"
+check "plain clean prints no packages line" lacks "$out" "PACKAGES"
+
+mk_pkg_ids
+run_d clean pa --packages
+check "clean --packages exits 0" equals "$rc" 0
+check "clean --packages removes the package cache of the repo" test ! -e "$root/packages/repo-x"
+check "clean --packages prints both lines" equals "$out" "$(printf 'CLEANED: pa\nCLEANED PACKAGES: repo-x')"
+check "clean --packages removes the id's dirs" equals "$(ls -d "$root/work/pa" "$root/derived/pa" "$root/results/pa" "$root"/state/pa.* 2>/dev/null | wc -l | tr -d ' ')" 0
+check "clean --packages leaves other repos' caches" test -d "$root/packages/repo-y"
+check "clean --packages leaves the other ids" test -d "$root/work/pb" -a -d "$root/work/pc"
+
+mk_pkg_ids
+sleep 60 &
+holder=$!
+bgpids="$bgpids $holder"
+mkdir -p "$root/locks/pb.lock"
+echo "$holder" >"$root/locks/pb.lock/pid"
+run_d clean pa --packages
+check "clean --packages refuses while another id of the repo holds a live lock (exit 4)" equals "$rc" 4
+check "the refusal names the other id" contains "$err" "'pb'"
+check "a refused clean --packages removes nothing" test -f "$root/packages/repo-x/checkouts/f" -a -d "$root/work/pa" -a -f "$root/state/pa.repo" -a -f "$root/state/pa.udid"
+check "a refused clean --packages releases its own lock" test ! -e "$root/locks/pa.lock"
+rm -rf "$root/locks/pb.lock/pid"
+mkdir -p "$root/locks/pb.lock"
+run_d clean pa --packages
+check "a fresh lock dir without a pid also counts as held" equals "$rc" 4
+echo abc >"$root/locks/pb.lock/pid"
+run_d clean pa --packages
+check "a garbled pid file counts as held (exit 4)" equals "$rc" 4
+check "a refused clean --packages with a garbled pid removes nothing" test -f "$root/packages/repo-x/checkouts/f" -a -d "$root/work/pa" -a -f "$root/state/pa.repo"
+rm -f "$root/locks/pb.lock/pid"
+touch -d '2000-01-01' "$root/locks/pb.lock" 2>/dev/null || touch -t 200001010000 "$root/locks/pb.lock"
+run_d clean pa --packages
+check "an old lock dir without a pid does not block" equals "$rc/$([ -e "$root/packages/repo-x" ] && echo kept || echo gone)" 0/gone
+
+mk_pkg_ids
+mkdir -p "$root/locks/pc.lock"
+echo "$holder" >"$root/locks/pc.lock/pid"
+run_d clean pa --packages
+check "a locked id of a different repo does not block clean --packages" equals "$rc/$([ -e "$root/packages/repo-x" ] && echo kept || echo gone)" 0/gone
+check "the other repo's cache is untouched" test -d "$root/packages/repo-y"
+kill "$holder" 2>/dev/null || true
+
+mk_pkg_ids
+rm -f "$root/state/pa.repo"
+run_d clean pa --packages
+check "clean --packages without state/ID.repo exits 1" equals "$rc" 1
+check "clean --packages without state/ID.repo removes nothing" test -d "$root/packages/repo-x" -a -d "$root/work/pa" -a -f "$root/state/pa.udid"
+check "clean --packages without state/ID.repo says why" contains "$err" "no known repo"
+run_d clean pa --bogus
+check "clean ID --bogus is a usage error" equals "$rc" 2
+run_d clean pa --packages extra
+check "clean ID --packages extra is a usage error" equals "$rc" 2
+check "the usage names --packages" contains "$err" "clean ID [--packages]"
+
+mk_pkg_ids
+ssh_d clean pa --packages
+check "clean ID --packages works via SSH_ORIGINAL_COMMAND" equals "$rc/$([ -e "$root/packages/repo-x" ] && echo kept || echo gone)/$(printf '%s' "$out" | tail -n 1)" "0/gone/CLEANED PACKAGES: repo-x"
+
 # ---- client: bin/mac-env against a stub ssh that scripts the answers ----
 # A subshell with its own HOME, PATH and temp dir, so the sandbox below cannot leak into the sections around it. Its
 # totals are handed back through a file.
@@ -1321,12 +1483,14 @@ case $cmd in
 esac
 [ -z "$verb" ] || [ ! -f "$d/out.$verb" ] || cat "$d/out.$verb"
 [ -z "$verb" ] || [ ! -f "$d/sleep.$verb" ] || sleep "$(cat "$d/sleep.$verb")"
+[ "$verb" != probe ] || [ ! -f "$d/sleep.probe.$host" ] || sleep "$(cat "$d/sleep.probe.$host")"
 if [ "$verb" = fetch ]; then
   set -- $cmd
   [ ! -f "$d/tar.$4" ] || cat "$d/tar.$4"
 fi
 rc=0
 rcf=$d/rc.$verb
+[ -z "$verb" ] || [ ! -f "$rcf.$host" ] || rcf=$rcf.$host
 if [ -n "$verb" ] && [ -f "$rcf" ]; then
   rc=$(head -n 1 "$rcf")
   if [ "$(wc -l <"$rcf")" -gt 1 ]; then tail -n +2 "$rcf" >"$rcf.t"; mv "$rcf.t" "$rcf"; fi
@@ -1338,6 +1502,8 @@ export PATH=$W/bin:$PATH
 
 SA="-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
 SC="$SA -o ConnectTimeout=15"
+SW="-o ConnectTimeout=15 -o ServerAliveInterval=5 -o ServerAliveCountMax=3"
+SP="-o ConnectTimeout=4 -o ServerAliveInterval=2 -o ServerAliveCountMax=2"
 reset_stub() { rm -rf "$W/stub"; mkdir -p "$W/stub"; }
 calls_count() { if [ -f "$W/stub/calls" ]; then wc -l <"$W/stub/calls" | tr -d " "; else echo 0; fi; }
 call_line() { sed -n "${1}p" "$W/stub/calls"; }
@@ -1440,20 +1606,47 @@ echo 4 >"$W/stub/rc.clean"
 run_client --id my-app-main clean
 assert_eq "clean passes exit 4" 4 "$RC"
 
+# clean passes --packages to the dispatcher, once and nothing else
+reset_stub
+run_client --id my-app-main clean --packages
+assert_eq "clean --packages exit" 0 "$RC"
+assert_eq "clean --packages argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh clean my-app-main --packages" "$(last_call)"
+reset_stub
+run_client --id my-app-main clean
+assert_eq "clean argv has no --packages" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh clean my-app-main" "$(last_call)"
+refuse "clean --packages twice" --id my-app-main clean --packages --packages
+refuse "clean --bogus" --id my-app-main clean --bogus
+refuse "clean extra argument" --id my-app-main clean extra
+refuse "clean --packages extra" --id my-app-main clean --packages extra
+
 # ---- host fallback ----
 reset_stub
 export MAC_ENV_HOST_FALLBACK=u@fallback
 STUB_DOWN_HOST=u@mac run_client --id my-app-main status
 assert_eq "fallback exit" 0 "$RC"
-assert_eq "fallback: primary probed" "-o BatchMode=yes $SA -o ConnectTimeout=4 u@mac true" "$(call_line 1)"
-assert_eq "fallback: fallback probed" "-o BatchMode=yes $SA -o ConnectTimeout=4 u@fallback true" "$(call_line 2)"
+assert_eq "fallback: primary probed" "-o BatchMode=yes $SP u@mac true" "$(call_line 1)"
+assert_eq "fallback: fallback probed" "-o BatchMode=yes $SP u@fallback true" "$(call_line 2)"
 assert_eq "fallback: real call on fallback" "-o BatchMode=yes $SC u@fallback .mac-env/dispatch.sh status my-app-main" "$(call_line 3)"
 assert_contains "fallback notice" "fallback" "$ERR"
 
+# a probe is answered only by a command that completed: exit 255 moves to the fallback, whatever the message
+for msg in 'ssh: Permission denied (publickey).' 'Timeout, server x not responding.'; do
+  reset_stub
+  STUB_DOWN_HOST=u@mac STUB_DOWN_MSG=$msg run_client --id my-app-main status
+  assert_eq "probe 255 [$msg]: the fallback takes over" 0 "$RC"
+  assert_eq "probe 255 [$msg]: two probes and the call" 3 "$(calls_count)"
+  assert_eq "probe 255 [$msg]: the call goes to the fallback" "-o BatchMode=yes $SC u@fallback .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+done
 reset_stub
-STUB_DOWN_HOST=u@mac STUB_DOWN_MSG='ssh: Permission denied (publickey).' run_client --id my-app-main status
-assert_eq "auth failure does not fall back, and exits 255" 255 "$RC"
-assert_eq "auth failure: one probe only" 1 "$(calls_count)"
+STUB_DOWN_HOST='u@mac u@fallback' STUB_DOWN_MSG='Timeout, server x not responding.' run_client --id my-app-main status
+assert_eq "both probes stall: exit 255" 255 "$RC"
+assert_contains "both probes stall: the primary text is kept" "u@mac: Timeout, server x not responding." "$ERR"
+assert_contains "both probes stall: the fallback text is kept" "u@fallback: Timeout, server x not responding." "$ERR"
+reset_stub
+echo 2 >"$W/stub/rc.probe.u@mac"
+echo 255 >"$W/stub/rc.probe.u@fallback"
+run_client --id my-app-main status
+assert_contains "probe exit 2 on the primary counts even when the fallback is down" "u@mac .mac-env/dispatch.sh status" "$(last_call)"
 
 reset_stub
 run_client --id my-app-main status
@@ -1783,7 +1976,8 @@ printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.build"
 run_client --id my-id build
 assert_eq "keepalive: build exit" 0 "$RC"
 assert_eq "keepalive: probe, build and two fetches" 4 "$(calls_count)"
-for i in 1 2 3 4; do
+assert_contains "keepalive: the probe has the short ServerAlive values" "-o ServerAliveInterval=2 -o ServerAliveCountMax=2 " "$(call_line 1)"
+for i in 2 3 4; do
   assert_contains "keepalive: call $i has ServerAliveInterval" "-o ServerAliveInterval=15 " "$(call_line "$i")"
   assert_contains "keepalive: call $i has ServerAliveCountMax" "-o ServerAliveCountMax=4 " "$(call_line "$i")"
 done
@@ -1792,7 +1986,7 @@ run_client --id my-id status
 run_client --id my-id sim boot
 run_client --id my-id cancel
 unset MAC_ENV_HOST_FALLBACK
-for i in 1 2 3 4 5 6; do
+for i in 2 4 6; do
   assert_contains "keepalive: status, sim, cancel call $i has both options" "-o ServerAliveInterval=15 -o ServerAliveCountMax=4 " "$(call_line "$i")"
 done
 
@@ -1834,7 +2028,7 @@ printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
 run_client --id my-id wait
 assert_eq "wait PASS exit" 0 "$RC"
 assert_eq "wait PASS: wait, fetch log, fetch summary" 3 "$(calls_count)"
-assert_eq "wait argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id" "$(call_line 1)"
+assert_eq "wait argv" "-o BatchMode=yes $SW u@mac .mac-env/dispatch.sh wait my-id" "$(call_line 1)"
 assert_eq "wait PASS fetch log argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 2)"
 assert_eq "wait PASS fetch summary argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 3)"
 assert_contains "wait PASS LOCAL log" "LOCAL: $W/out-dir2/my-id/$STAMP/$STAMP.log" "$OUT"
@@ -1869,13 +2063,13 @@ done
 # wait argv: --timeout and --stamp only when given
 reset_stub
 run_client --id my-id wait --timeout 30
-assert_eq "wait --timeout argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --timeout 30" "$(call_line 1)"
+assert_eq "wait --timeout argv" "-o BatchMode=yes $SW u@mac .mac-env/dispatch.sh wait my-id --timeout 30" "$(call_line 1)"
 run_client --id my-id wait --stamp "$STAMP"
-assert_eq "wait --stamp argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --stamp $STAMP" "$(call_line 2)"
+assert_eq "wait --stamp argv" "-o BatchMode=yes $SW u@mac .mac-env/dispatch.sh wait my-id --stamp $STAMP" "$(call_line 2)"
 run_client --id my-id wait --stamp "$STAMP" --timeout 540
-assert_eq "wait --stamp --timeout argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --timeout 540 --stamp $STAMP" "$(call_line 3)"
+assert_eq "wait --stamp --timeout argv" "-o BatchMode=yes $SW u@mac .mac-env/dispatch.sh wait my-id --timeout 540 --stamp $STAMP" "$(call_line 3)"
 run_client --id my-id wait --timeout 1
-assert_eq "wait --timeout 1 argv" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id --timeout 1" "$(call_line 4)"
+assert_eq "wait --timeout 1 argv" "-o BatchMode=yes $SW u@mac .mac-env/dispatch.sh wait my-id --timeout 1" "$(call_line 4)"
 
 # wait retries once on ssh exit 255
 reset_stub
@@ -1886,7 +2080,8 @@ run_client --id my-id wait
 assert_eq "wait retry: exit" 0 "$RC"
 assert_eq "wait retry: exactly two wait calls" 2 "$(wait_calls)"
 assert_eq "wait retry: two waits and two fetches" 4 "$(calls_count)"
-assert_eq "wait retry: both attempts use the same argv" "$(call_line 1)" "$(call_line 2)"
+rt=$(call_line 2 | sed -n 's/.* --timeout \([0-9]*\)$/\1/p')
+assert_eq "wait retry: the retry is the first call plus the rest of the default timeout" y "$([ "$(call_line 2)" = "$(call_line 1) --timeout $rt" ] && [ "$rt" -le 240 ] && [ "$rt" -ge 238 ] && echo y)"
 assert_contains "wait retry: notice on stderr" "retrying" "$ERR"
 assert_eq "wait retry: fetch log after the retry" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 3)"
 assert_eq "wait retry: fetch summary after the retry" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 4)"
@@ -1908,7 +2103,7 @@ echo 1.2 >"$W/stub/sleep.wait"
 run_client --id my-id wait
 assert_eq "wait retry after elapsed time: exit" 0 "$RC"
 assert_eq "wait retry after elapsed time: two wait calls" 2 "$(wait_calls)"
-assert_eq "wait retry after elapsed time: the first call has no timeout" "-o BatchMode=yes $SC u@mac .mac-env/dispatch.sh wait my-id" "$(call_line 1)"
+assert_eq "wait retry after elapsed time: the first call has no timeout" "-o BatchMode=yes $SW u@mac .mac-env/dispatch.sh wait my-id" "$(call_line 1)"
 rt=$(call_line 2 | sed -n 's/.* --timeout \([0-9]*\)$/\1/p')
 assert_eq "wait retry after elapsed time: the timeout is the rest, below the default" y "$([ -n "$rt" ] && [ "$rt" -lt 240 ] && [ "$rt" -ge 237 ] && echo y)"
 reset_stub
@@ -1958,13 +2153,141 @@ assert_eq "wait probe fails twice: no wait call" 0 "$(wait_calls)"
 reset_stub
 echo 1 >"$W/stub/probe_fail"
 STUB_DOWN_MSG='ssh: Permission denied (publickey).' run_client --id my-id wait
-assert_eq "wait non-network probe failure: exit 255" 255 "$RC"
-assert_eq "wait non-network probe failure: one probe, no retry" 1 "$(calls_count)"
+assert_eq "wait probe failure with another message: the fallback is tried" 0 "$RC"
+assert_eq "wait probe failure with another message: two probes and the wait" 3 "$(calls_count)"
+assert_contains "wait probe failure with another message: the wait runs on the fallback" "u@fallback .mac-env/dispatch.sh wait" "$(last_call)"
 reset_stub
 STUB_DOWN_HOST='u@mac u@fallback' run_client --id my-id build
 assert_eq "non-wait verb, both hosts down: exit 255" 255 "$RC"
 assert_eq "non-wait verb, both hosts down: two probes, no retry" 2 "$(calls_count)"
 assert_not_contains "non-wait verb, both hosts down: no retry notice" "probing once more" "$ERR"
+unset MAC_ENV_HOST_FALLBACK
+
+# wait bounds a silent connection in seconds (5 x 3); other verbs keep 15 x 4, and ssh keeps the first value of an option
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+run_client --id my-id wait
+assert_not_contains "wait argv has no 15 keepalive interval" "ServerAliveInterval=15" "$(call_line 1)"
+assert_not_contains "wait argv has no 4 keepalive count" "ServerAliveCountMax=4" "$(call_line 1)"
+assert_eq "wait argv has exactly one ServerAliveInterval" 1 "$(call_line 1 | grep -o 'ServerAliveInterval=' | wc -l | tr -d ' ')"
+assert_contains "the fetches after a wait keep 15 x 4" "$SA" "$(call_line 2)"
+assert_not_contains "the fetches after a wait do not use the wait values" "ServerAliveInterval=5" "$(call_line 2)"
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.build"
+run_client --id my-id build
+assert_not_contains "build argv has no wait keepalive values" "ServerAliveInterval=5" "$(call_line 1)"
+
+# mid-wait switch: the wait call dies with 255 on the primary and the fallback answers
+export MAC_ENV_HOST_FALLBACK=u@fallback
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+echo 0 >"$W/stub/rc.probe.u@mac"
+echo 255 >"$W/stub/rc.wait.u@mac"
+echo 1.2 >"$W/stub/sleep.wait"
+run_client --id my-id wait --timeout 100 --stamp "$STAMP"
+assert_eq "mid-wait switch: exit is the retry's" 0 "$RC"
+assert_eq "mid-wait switch: probe, wait, re-probe, wait, two fetches" 6 "$(calls_count)"
+assert_contains "mid-wait switch: the first wait goes to the primary" "u@mac .mac-env/dispatch.sh wait" "$(call_line 2)"
+assert_contains "mid-wait switch: the fallback is probed" "u@fallback true" "$(call_line 3)"
+assert_contains "mid-wait switch: the retry goes to the fallback" "u@fallback .mac-env/dispatch.sh wait" "$(call_line 4)"
+rt=$(call_line 4 | sed -n 's/.* --timeout \([0-9]*\)\( .*\)\{0,1\}$/\1/p')
+assert_eq "mid-wait switch: the timeout is the rest of 100" y "$([ -n "$rt" ] && [ "$rt" -lt 100 ] && [ "$rt" -ge 94 ] && echo y)"
+assert_eq "mid-wait switch: --timeout appears once" 1 "$(call_line 4 | grep -o -- '--timeout' | wc -l | tr -d ' ')"
+assert_contains "mid-wait switch: the retry keeps the wait keepalive values" "-o ServerAliveInterval=5 -o ServerAliveCountMax=3" "$(call_line 4)"
+assert_contains "mid-wait switch: the results are pulled from the fallback" "u@fallback .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 5)"
+assert_contains "mid-wait switch: notice names both hosts" "the connection to u@mac failed during wait, switching to u@fallback" "$ERR"
+assert_eq "mid-wait switch: one retry, two wait calls" 2 "$(wait_calls)"
+
+# the retry's own exit code passes through (5: still running, nothing pulled)
+reset_stub
+printf 'STAMP: %s\nRUNNING: elapsed 12s\n' "$STAMP" >"$W/stub/out.wait"
+echo 255 >"$W/stub/rc.wait.u@mac"
+echo 5 >"$W/stub/rc.wait.u@fallback"
+run_client --id my-id wait --timeout 100
+assert_eq "mid-wait switch: exit 5 passes through" 5 "$RC"
+assert_eq "mid-wait switch, exit 5: probe, wait, re-probe, wait, no fetch" 4 "$(calls_count)"
+
+# the primary died and the fallback answers the probe: the retry goes to the fallback, the dead primary is not re-probed
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n0\n' >"$W/stub/rc.wait.u@mac"
+run_client --id my-id wait --timeout 100
+assert_eq "mid-wait, fallback answers the probe: exit" 0 "$RC"
+assert_contains "mid-wait, fallback answers the probe: the fallback is probed" "u@fallback true" "$(call_line 3)"
+assert_contains "mid-wait, fallback answers the probe: the retry goes to the fallback" "u@fallback .mac-env/dispatch.sh wait" "$(call_line 4)"
+assert_contains "mid-wait, fallback answers the probe: switch notice" "the connection to u@mac failed during wait, switching to u@fallback" "$ERR"
+assert_eq "mid-wait, fallback answers the probe: two wait calls" 2 "$(wait_calls)"
+
+# the primary died and the fallback does not answer: the retry stays on the primary
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n0\n' >"$W/stub/rc.wait.u@mac"
+echo 255 >"$W/stub/rc.probe.u@fallback"
+run_client --id my-id wait --timeout 100
+assert_eq "mid-wait, fallback silent: exit" 0 "$RC"
+assert_contains "mid-wait, fallback silent: the retry stays on the primary" "u@mac .mac-env/dispatch.sh wait" "$(call_line 4)"
+assert_not_contains "mid-wait, fallback silent: no switch notice" "switching" "$ERR"
+assert_contains "mid-wait, fallback silent: retry notice" "retrying once" "$ERR"
+assert_eq "mid-wait, fallback silent: two wait calls" 2 "$(wait_calls)"
+
+# a dead fallback hands back to a primary that answers again
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n0\n' >"$W/stub/rc.probe.u@mac"
+echo 255 >"$W/stub/rc.wait.u@fallback"
+run_client --id my-id wait --timeout 100
+assert_eq "mid-wait on the fallback: exit" 0 "$RC"
+assert_contains "mid-wait on the fallback: the first wait goes to the fallback" "u@fallback .mac-env/dispatch.sh wait" "$(call_line 3)"
+assert_contains "mid-wait on the fallback: the primary is re-probed" "u@mac true" "$(call_line 4)"
+assert_contains "mid-wait on the fallback: the retry goes to the primary" "u@mac .mac-env/dispatch.sh wait" "$(call_line 5)"
+assert_contains "mid-wait on the fallback: notice" "the connection to u@fallback failed during wait, switching to u@mac" "$ERR"
+
+# a dead fallback with a silent primary: retry once on the fallback
+reset_stub
+printf '255\n255\n' >"$W/stub/rc.probe.u@mac"
+printf '255\n255\n' >"$W/stub/rc.wait.u@fallback"
+run_client --id my-id wait --timeout 100
+assert_eq "mid-wait, both hosts dead: exit 255" 255 "$RC"
+assert_eq "mid-wait, both hosts dead: at most one retry" 2 "$(wait_calls)"
+assert_not_contains "mid-wait, both hosts dead: no switch notice" "switching" "$ERR"
+
+# no time left: neither a switch retry nor a second wait call
+reset_stub
+printf '0\n255\n' >"$W/stub/rc.probe.u@mac"
+echo 255 >"$W/stub/rc.wait.u@mac"
+echo 1.2 >"$W/stub/sleep.wait"
+run_client --id my-id wait --timeout 1
+assert_eq "mid-wait, budget used up: exit 255" 255 "$RC"
+assert_eq "mid-wait, budget used up: one wait call" 1 "$(wait_calls)"
+assert_eq "mid-wait, budget used up: no probe after the failed wait" 2 "$(calls_count)"
+assert_not_contains "mid-wait, budget used up: no switch notice" "switching" "$ERR"
+assert_contains "mid-wait, budget used up: message" "the wait time is used up" "$ERR"
+
+# the probe of the other host takes time: the retry carries what is left after it
+reset_stub
+fill_pull_stub
+printf 'STAMP: %s\nRESULT: PASS\n' "$STAMP" >"$W/stub/out.wait"
+printf '255\n0\n' >"$W/stub/rc.wait.u@mac"
+echo 2 >"$W/stub/sleep.probe.u@fallback"
+run_client --id my-id wait --timeout 4 --stamp "$STAMP"
+assert_eq "mid-wait, slow probe: exit" 0 "$RC"
+rt=$(call_line 4 | sed -n 's/.* --timeout \([0-9]*\)\( .*\)\{0,1\}$/\1/p')
+assert_eq "mid-wait, slow probe: the probe time is deducted from the retry timeout" y "$([ -n "$rt" ] && [ "$rt" -lt 4 ] && [ "$rt" -ge 1 ] && echo y)"
+# the probe uses the rest of the budget: no retry
+reset_stub
+printf '255\n0\n' >"$W/stub/rc.wait.u@mac"
+echo 3 >"$W/stub/sleep.probe.u@fallback"
+run_client --id my-id wait --timeout 2
+assert_eq "mid-wait, probe used the budget: exit 255" 255 "$RC"
+assert_eq "mid-wait, probe used the budget: one wait call" 1 "$(wait_calls)"
+assert_contains "mid-wait, probe used the budget: message" "the wait time is used up" "$ERR"
+assert_not_contains "mid-wait, probe used the budget: no retry notice" "retrying once" "$ERR"
 unset MAC_ENV_HOST_FALLBACK
 
 # a REASON line before the last STAMP is log text, not a reason

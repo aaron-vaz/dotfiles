@@ -224,7 +224,7 @@ The Linux machine is the dev home: you edit, commit and run agents there. The Ma
    | Variable | Meaning | Default |
    |----------|---------|---------|
    | `MAC_ENV_HOST` | `user@host` of the Mac (`A-Za-z0-9._-` only) | `REMOTE_SESSION_HOST` |
-   | `MAC_ENV_HOST_FALLBACK` | `user@host` tried when the first host fails to connect (ssh exit 255; same probe as `remote-session`) | `REMOTE_SESSION_HOST_FALLBACK` |
+   | `MAC_ENV_HOST_FALLBACK` | `user@host` tried when the first host fails to connect (ssh exit 255; same probe idea as `remote-session`). `wait` may switch to it during a wait (see Long builds) | `REMOTE_SESSION_HOST_FALLBACK` |
    | `MAC_ENV_KEY` | dedicated private key (`KEY.pub` next to it); unset means the normal identity | unset |
    | `MAC_ENV_TUNNEL_PORTS` | space-separated ports for `tunnel up` | unset |
    | `MAC_ENV_OUT` | local directory for pulled results | `${XDG_CACHE_HOME:-$HOME/.cache}/mac-env` |
@@ -275,13 +275,22 @@ The Linux machine is the dev home: you edit, commit and run agents there. The Ma
 | `run [-- ARG...]` | takes the per-id lock while it runs (exit 4 while a build holds it); installs `<scheme>.app`, else the first `.app` that is not a `-Runner.app` or a Tests bundle, launches it, prints `BUNDLE_ID: ...`. Launch args may start with a dash (`-AppleLanguages`); they use `[A-Za-z0-9._/=+:-]` (`_` included), no spaces, no `..`, and may not start with `=`; and follow the bundle id, so a dash never becomes a `simctl` option |
 | `screenshot [--name N]` | takes a screenshot and pulls the png |
 | `status` | read-only: workdir and sync time, simulator state, lock holder, last result, and a `JOB:` line: `JOB: <stamp> running pid <pid> elapsed <N>s`, `JOB: <stamp> finished <status>` or `JOB: none` |
-| `clean` | removes the id's workdir, derived data, results, state and simulator; refused (exit 4) while locked, also by a detached job |
+| `clean [--packages]` | removes the id's workdir, derived data, results, state and simulator; refused (exit 4) while locked, also by a detached job. It keeps the shared package cache. With `--packages` it does the same clean and also removes `~/.mac-env/packages/<repo>`; that is refused (exit 4, nothing removed) while another id of the repo holds a lock |
 | `install` | client-only: see Set up |
 | `tunnel up\|down\|status` | client-only: reverse ssh tunnel for `MAC_ENV_TUNNEL_PORTS`. `up` first asks the Mac that every port is free (any listener blocks it, not only on 127.0.0.1) and refuses otherwise |
 
-Exit codes: 0 pass, 1 failure (build or test FAIL, missing thing), 2 usage or validation, 3 sync prerequisite missing (the client resends a full bundle), 4 locked, 5 `wait` timed out and the job still runs (call `wait` again; not a failure), 255 the Mac could not be reached or ssh failed (no host answered, or a non-network ssh error such as a refused key); not a build failure. Only `wait` retries: one retry of the host probe and one of the wait call, within the wait time budget. Other verbs never retry.
+Exit codes: 0 pass, 1 failure (build or test FAIL, missing thing), 2 usage or validation, 3 sync prerequisite missing (the client resends a full bundle), 4 locked, 5 `wait` timed out and the job still runs (call `wait` again; not a failure), 255 the Mac could not be reached or ssh failed (no host answered, or a non-network ssh error such as a refused key); not a build failure. Only `wait` retries: when its ssh call fails with 255, it retries once within the wait time budget. With a fallback set, it first probes the other host and switches to it only if it answers (see Long builds). Other verbs never retry.
+
+The host probe runs a real command through ssh. A host counts as answered only when that command completed, so a host that accepts the connection and then stalls does not pass. When the fallback host is in use, stderr says so.
 
 `build` and `test` print the trimmed output (error lines, failing tests, the last 40 lines), then `STAMP:`, `LOG:`, `SUMMARY:`, `XCRESULT:` and, last, `RESULT: PASS|FAIL`. The client pulls the files into `$MAC_ENV_OUT/<id>/<remote STAMP>/` and prints `LOCAL: <path>` lines; screenshots go to a UTC-stamped directory there.
+
+### Packages and git
+
+- Every `xcodebuild` job runs with `GIT_TERMINAL_PROMPT=0` and `GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'`. The default `GIT_SSH_COMMAND` applies only when the user has no `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` (global or system git config; the work dir has no repo of its own); otherwise the user's setting stays. The user's ssh config and git config still apply. A stalled clone dies within about 1 minute and `xcodebuild` reports the error.
+- `xcodebuild` gets `-clonedSourcePackagesDirPath ~/.mac-env/packages/<repo>`, where `<repo>` is the name of the bare repo `~/.mac-env/repos/<repo>.git`. All ids of one repo share these packages, and they persist. Derived data stays per id.
+- SwiftPM locks the packages dir, so two simultaneous jobs of different ids of one repo can wait on each other at resolve time.
+- An id synced before this change builds without the shared cache until its next sync.
 
 ### Long builds
 
@@ -290,10 +299,10 @@ A cold build can run over 16 minutes. An agent tool call has a 10-minute limit, 
 - `build --detach` or `test --detach`: the Mac runs the job as its own process (in its own process group where job control allows) with `caffeinate -i -w` beside it when present, and holds the per-id lock for the life of the job. It prints `STAMP: <stamp>` and `STARTED`, exits 0 and pulls no results.
 - `wait`: checks every 2 s on the Mac. When the job is done it prints the same trimmed output as a foreground run (ending in `RESULT: PASS|FAIL`), pulls the log and summary (the xcresult with `--xcresult`) like a foreground run, and exits 0 for PASS or 1 for FAIL. When the time is up it prints `STAMP:`, `RUNNING: elapsed Ns` and the last 5 log lines, and exits 5.
 - A job gets the `cancelled` marker whenever it receives TERM: `cancel`, a logout or shutdown of the Mac, or a manual `kill`. It prints `REASON: cancelled` and `RESULT: FAIL` (exit 1). A job that died without a result prints `REASON: job died` and `RESULT: FAIL` (exit 1). With no job for the id, `wait` exits 1.
-- If the host probe finds no host (exit 255), `wait` probes once more; if the wait call's ssh connection fails (exit 255), it retries the call once. Both retries share one time budget (`--timeout`, default 240, minus the time already used); with none left there is no retry and the exit is 255. The job on the Mac does not depend on the client's ssh.
+- If the host probe finds no host (exit 255), `wait` probes once more. `wait` uses `ServerAliveInterval=5` and `ServerAliveCountMax=3`, so a silent Mac side shows in about 15 s. If the wait call's ssh connection dies (exit 255), `wait` retries once. When the primary host died, it probes the fallback (`MAC_ENV_HOST_FALLBACK`): if the fallback answers, the retry goes there; if not, the retry stays on the primary. When the fallback died, it probes the primary: if the primary answers, the retry goes there; if not, the retry stays on the fallback. With no fallback it retries on the primary without a probe. stderr says when it switched. All retries share one time budget (`--timeout`, default 240, minus the time already used, the probe included); with none left there is no retry and the exit is 255. The job on the Mac keeps running and does not depend on the client's ssh.
 - The detached job writes its own errors to the log of its stamp, so a failure before `xcodebuild` (for example a missing simulator) shows in `wait`'s trimmed output.
 - The Mac releases the lock, then writes `results/<id>/<stamp>.done` last (the exit status, or `cancelled`), so a client that sees the marker can start the next job at once. `state/<id>.job` holds one line, `STAMP PID START_EPOCH`, for the id's newest detached job.
-- Every client ssh call carries `-o ServerAliveInterval=15 -o ServerAliveCountMax=4`: a blocking `wait` survives a slow link and ends on a dead one. Every client ssh call also has `-o ConnectTimeout=15` (the host probe uses 4), so a stalled banner exchange ends. A foreground `build` or `test` and a detached job run `caffeinate -i -w <pid>` beside `xcodebuild` when it is available; it ends with the run.
+- Every client ssh call except `wait` carries `-o ServerAliveInterval=15 -o ServerAliveCountMax=4`; `wait` uses the shorter 5 and 3 (see above). A blocking call survives a slow link and ends on a dead one. Every client ssh call also has `-o ConnectTimeout=15` (the host probe uses 4), so a stalled banner exchange ends. A foreground `build` or `test` and a detached job run `caffeinate -i -w <pid>` beside `xcodebuild` when it is available; it ends with the run.
 
 ### A typical loop
 
@@ -317,7 +326,7 @@ Open the `LOCAL:` paths on Linux. Never read the Mac's files over ssh.
 - The dispatcher has a fixed allowlist of verbs. The client sends one command string; the dispatcher splits it into words and never uses `eval`.
 - Both sides validate every value (ids, names, test identifiers, launch args, ports, stamps). `.mac-env` values are validated again on the Mac.
 - `fetch` returns only files inside `results/<id>`.
-- One lock per id. No `sudo`. Everything lives under `~/.mac-env`, and each id only touches its own simulator.
+- One lock per id. No `sudo`. Everything lives under `~/.mac-env`. Each id only touches its own simulator, workdir and derived data. The bare repo and the package cache of a repo (`~/.mac-env/packages/<repo>`) are shared by all ids of that repo.
 - `tunnel up` forwards only ports the key lists in `permitlisten`; the `ssh -N` process opens no session, so the forced command does not run.
 
 ### Pitfalls
@@ -333,6 +342,23 @@ Open the `LOCAL:` paths on Linux. Never read the Mac's files over ssh.
 - The tunnel runs in its own process group, so it survives the shell that started it. Stop it with `mac-env tunnel down`.
 - `sync` makes the workdir mirror your tree: whatever you change on the Mac in the workdir is lost. Edit on Linux only.
 - Test the tool itself: `bash mac-env/test.sh`.
+- A cold first build takes minutes (about 4 to 5 on the verified setup). Use `build --detach` or `test --detach` and `wait`.
+- The Mac's `.local` name can flap: it answers the probe, then the connection stalls. Set `MAC_ENV_HOST` to a stable address (for example a fixed LAN or VPN address) and keep the `.local` name as `MAC_ENV_HOST_FALLBACK`, or the reverse.
+
+#### If a build hangs or fails during package resolution
+
+SwiftPM clones with the Mac's git. If the Mac's git config rewrites https to ssh, resolution uses ssh. A burst of parallel ssh connections to one git host can be blocked for a few minutes by a gateway IPS. The symptom is connect timeouts, or an ESTABLISHED ssh connection with no data. Fix: route that host's ssh over port 443 in the Mac's `~/.ssh/config`:
+
+```
+Host github.com
+  HostName ssh.github.com
+  Port 443
+  HostKeyAlias github.com
+```
+
+### Verified on a real Mac
+
+Install, sync, build, test, detach with wait, cancel, run and screenshot are verified on Xcode 27.3 and macOS 27.0.1 with one iOS project. Not yet verified on the real Mac: the forced-command key (`MAC_ENV_KEY`) and `tunnel`.
 
 ## Hand a brief to an agent on the remote Mac
 

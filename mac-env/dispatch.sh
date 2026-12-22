@@ -7,10 +7,10 @@
 # Runs under macOS /bin/bash 3.2: no associative arrays, mapfile, lower-casing expansions, declare -n or pipe-ampersand.
 # Nothing is eval'd and no client value is ever expanded unquoted. Everything lives under ~/.mac-env:
 #   work/ID                 workdir (a checkout of the client tree)    repos/REPO.git  bare repo (shared by worktrees)
-#   derived/ID              xcodebuild derived data
+#   derived/ID              xcodebuild derived data                    packages/REPO   SwiftPM clones shared by the ids of one repo
 #   results/ID/STAMP.{log,summary,xcresult}, results/ID/shots/NAME.png
 #   results/ID/STAMP.done   marker of a detached job: the xcodebuild exit status (decimal) or "cancelled", written last
-#   state/ID.{udid,index,synced,synced_at,last}                        locks/ID.lock/pid
+#   state/ID.{udid,index,synced,synced_at,last,repo}                        locks/ID.lock/pid
 #   state/ID.job            newest detached job of the id: "STAMP PID START_EPOCH" (one line)
 # A detached job (build or test with --detach) is the internal verb "__job" re-executed as its own process: its pid is
 # the pid in the lock and it tries to lead its own process group. wait polls the marker on the Mac (long polling),
@@ -38,7 +38,7 @@ USAGE='usage: dispatch.sh VERB ARG...
   run ID [-- ARG...]
   screenshot ID [--name NAME]
   status ID
-  clean ID
+  clean ID [--packages]             (--packages also removes the shared package cache of its repo)
   port-free PORT
   fetch ID log|summary|xcresult STAMP
   fetch ID shot NAME'
@@ -60,7 +60,8 @@ JOB_SIGNALLED=0
 WAIT_TIMEOUT=240
 WAIT_STAMP=''
 JOB_STAMP='' JOB_PID='' JOB_START='' JOB_STATE='' JOB_STATUS=''
-XB_ARGS=() XB_LOG='' XB_SUMMARY='' XB_XCRESULT=''
+XB_ARGS=() XB_LOG='' XB_SUMMARY='' XB_XCRESULT='' XB_NOTE=''
+CLEAN_PACKAGES=0
 
 die() {
   echo "mac-env: $*" >&2
@@ -78,7 +79,7 @@ usage_error() {
 # Every argv token: no spaces, no shell characters, no leading dash except the literal flags.
 valid_token() {
   case $1 in
-    --only | --name | -- | --detach | --timeout | --stamp | __job) return 0 ;;
+    --only | --name | -- | --detach | --timeout | --stamp | --packages | __job) return 0 ;;
     '' | -* | *[!A-Za-z0-9._/=+:-]*) return 1 ;;
   esac
 }
@@ -629,6 +630,8 @@ cmd_sync() {
     read-tree --reset -u "$sha" || die "checkout of $sha failed"
 
   echo "$sha" >"$ROOT/state/$ID.synced"
+  printf '%s\n' "$REPO" >"$ROOT/state/$ID.repo.tmp"
+  mv "$ROOT/state/$ID.repo.tmp" "$ROOT/state/$ID.repo"
   date -u +%Y-%m-%dT%H:%M:%SZ >"$ROOT/state/$ID.synced_at"
   echo "SYNCED: $sha"
 }
@@ -686,7 +689,7 @@ cmd_screenshot() {
 
 # xb_prepare ACTION STAMP [TEST]...: sets XB_ARGS, XB_LOG, XB_SUMMARY, XB_XCRESULT. Needs ID, UDID and the config.
 xb_prepare() {
-  local action=$1 stamp=$2 only
+  local action=$1 stamp=$2 only pkg_repo
   shift 2
   XB_LOG=$ROOT/results/$ID/$stamp.log
   XB_SUMMARY=$ROOT/results/$ID/$stamp.summary
@@ -701,10 +704,34 @@ xb_prepare() {
     XB_ARGS=("${XB_ARGS[@]}" -testPlan "$CFG_TESTPLAN")
   fi
   XB_ARGS=("${XB_ARGS[@]}" -destination "id=$UDID" -derivedDataPath "$ROOT/derived/$ID" -resultBundlePath "$XB_XCRESULT")
+  # SwiftPM clones are shared by the ids of one repo. The repo comes from the last sync of this id.
+  XB_NOTE=''
+  pkg_repo=$(cat "$ROOT/state/$ID.repo" 2>/dev/null || true)
+  if valid_id "$pkg_repo"; then
+    mkdir -p "$ROOT/packages/$pkg_repo"
+    XB_ARGS=("${XB_ARGS[@]}" -clonedSourcePackagesDirPath "$ROOT/packages/$pkg_repo")
+  else
+    XB_NOTE="the package cache is not shared until the next sync of '$ID'"
+  fi
   for only in "$@"; do
     XB_ARGS=("${XB_ARGS[@]}" "-only-testing:$only")
   done
   XB_ARGS=("${XB_ARGS[@]}" "$action")
+}
+
+# A stalled SwiftPM clone over ssh otherwise hangs silently: with these defaults it dies within about a minute.
+# The default applies only when GIT_SSH_COMMAND, GIT_SSH or core.sshCommand (global or system git config) is unset; no git or ssh config is replaced.
+# The work dir has no .git, so only the global and system config are read: a stray parent repo cannot change the result.
+git_fail_fast_env() {
+  export GIT_TERMINAL_PROMPT=0
+  if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "${GIT_SSH:-}" ] && [ -z "$(git config --global --get core.sshCommand 2>/dev/null || true)" ] && [ -z "$(git config --system --get core.sshCommand 2>/dev/null || true)" ]; then
+    export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4'
+  fi
+}
+
+# Writes the note of xb_prepare, if any, to the log.
+xb_log_note() {
+  [ -z "$XB_NOTE" ] || printf 'mac-env: %s\n' "$XB_NOTE" >>"$XB_LOG"
 }
 
 write_summary() {
@@ -771,6 +798,8 @@ run_xcodebuild() {
     return 0
   fi
   xb_prepare "$action" "$stamp" "$@"
+  : >"$XB_LOG"
+  xb_log_note
 
   # caffeinate keeps the Mac awake for the run. It is a helper beside xcodebuild (not a wrapper, so xcodebuild's exit
   # status is the one read below) and ends with this process.
@@ -779,7 +808,7 @@ run_xcodebuild() {
   # In the background and waited for, so a signal runs the trap while xcodebuild still runs and the trap kills it.
   # Its own process group (set -m), so the trap can kill xcodebuild together with its helper processes.
   set -m
-  (cd "$work" && exec xcodebuild "${XB_ARGS[@]}") </dev/null >"$XB_LOG" 2>&1 &
+  (cd "$work" && git_fail_fast_env && exec xcodebuild "${XB_ARGS[@]}") </dev/null >>"$XB_LOG" 2>&1 &
   CHILD=$!
   set +m
   wait "$CHILD" || rc=$?
@@ -817,8 +846,9 @@ cmd_job() {
   read_udid
   [ -n "$UDID" ] || die "no simulator for '$ID'"
   xb_prepare "$action" "$stamp" "$@"
+  xb_log_note
   caffeinate_start
-  (cd "$work" && exec xcodebuild "${XB_ARGS[@]}") </dev/null >>"$XB_LOG" 2>&1 &
+  (cd "$work" && git_fail_fast_env && exec xcodebuild "${XB_ARGS[@]}") </dev/null >>"$XB_LOG" 2>&1 &
   CHILD=$!
   wait "$CHILD" || rc=$?
   CHILD=''
@@ -1003,9 +1033,41 @@ cmd_status() {
   fi
 }
 
+# True when the lock of another id is held: a live pid, or a lock dir without a pid younger than 10 s.
+other_lock_held() {
+  local dir=$ROOT/locks/$1.lock pid m
+  [ -d "$dir" ] || return 1
+  pid=$(cat "$dir/pid" 2>/dev/null || true)
+  case $pid in
+    '') ;;
+    *[!0-9]*) return 0 ;;
+    *) kill -0 "$pid" 2>/dev/null; return ;;
+  esac
+  m=$(path_mtime "$dir")
+  [ -n "$m" ] || return 0
+  [ $(($(date +%s) - m)) -le 10 ]
+}
+
+# clean ID [--packages]: --packages also removes packages/REPO, unless another id of that repo is locked.
 cmd_clean() {
-  local leftover
+  local leftover repo='' other_file other other_repo
   lock_acquire
+  if [ "$CLEAN_PACKAGES" -eq 1 ]; then
+    repo=$(cat "$ROOT/state/$ID.repo" 2>/dev/null || true)
+    valid_id "$repo" || die "no known repo for '$ID' (state/$ID.repo is missing): nothing removed"
+    for other_file in "$ROOT"/state/*.repo; do
+      [ -f "$other_file" ] || continue
+      other=${other_file##*/}
+      other=${other%.repo}
+      [ "$other" != "$ID" ] || continue
+      other_repo=$(cat "$other_file" 2>/dev/null || true)
+      [ "$other_repo" = "$repo" ] || continue
+      if other_lock_held "$other"; then
+        echo "mac-env: the package cache of '$repo' is in use by '$other' (locked): nothing removed" >&2
+        exit 4
+      fi
+    done
+  fi
   sim_delete
   # Leftovers of a reaper that died; we hold the lock, so none is live for this id.
   for leftover in "${ROOT:?}/locks/${ID:?}.lock.reap."*; do
@@ -1014,6 +1076,10 @@ cmd_clean() {
   rm -rf "${ROOT:?}/work/${ID:?}" "${ROOT:?}/derived/${ID:?}" "${ROOT:?}/results/${ID:?}"
   rm -f "${ROOT:?}/state/${ID:?}".*
   echo "CLEANED: $ID"
+  if [ "$CLEAN_PACKAGES" -eq 1 ]; then
+    rm -rf "${ROOT:?}/packages/${repo:?}"
+    echo "CLEANED PACKAGES: $repo"
+  fi
 }
 
 cmd_port_free() {
@@ -1207,8 +1273,9 @@ main() {
       cmd_status
       ;;
     clean)
-      [ $# -eq 1 ] || usage_error "clean ID"
+      { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --packages ]; }; } || usage_error "clean ID [--packages]"
       need_id "$1"
+      [ $# -eq 1 ] || CLEAN_PACKAGES=1
       cmd_clean
       ;;
     port-free)
