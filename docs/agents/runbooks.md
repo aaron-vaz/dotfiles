@@ -254,7 +254,7 @@ The Linux machine is the dev home: you edit, commit and run agents there. The Ma
    |-----|------|
    | `workspace` or `project` | exactly one; the path must exist in the workdir and not be a symlink |
    | `scheme` | required |
-   | `device` | optional; default is the newest `iPhone` device type the runtime accepts (up to the 10 newest are tried, newest first, so a pinned `destination_os` that refuses the newest type falls back to an older one) |
+   | `device` | optional; default is the newest numbered `iPhone` generation the runtime accepts: the plain model before its Pro, Plus and other variants, SE, Air, Duo and `e` models excluded, up to 10 tried in that order, so a pinned `destination_os` that refuses the newest type falls back to an older one. The order of the Xcode list is not relied on |
    | `testplan` | optional |
    | `destination_os` | optional; default is the newest iOS runtime |
 

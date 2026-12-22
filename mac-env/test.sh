@@ -115,9 +115,57 @@ case $1 in
         ;;
       devicetypes)
         echo "== Device Types =="
+        # $SIM_DIR/devicetypes, when present, replaces the list. The default is the real Xcode order: newest first.
+        if [ -f "$SIM_DIR/devicetypes" ]; then
+          cat "$SIM_DIR/devicetypes"
+          exit 0
+        fi
         echo "iPad Pro (com.apple.CoreSimulator.SimDeviceType.iPad-Pro)"
-        echo "iPhone 15 (com.apple.CoreSimulator.SimDeviceType.iPhone-15)"
+        echo "iPhone 18 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro)"
+        echo "iPhone 18 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro-Max)"
+        echo "iPhone Duo (com.apple.CoreSimulator.SimDeviceType.iPhone-Duo)"
+        echo "iPhone 17 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro)"
+        echo "iPhone 17 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max)"
+        echo "iPhone 17e (com.apple.CoreSimulator.SimDeviceType.iPhone-17e)"
+        echo "iPhone Air (com.apple.CoreSimulator.SimDeviceType.iPhone-Air)"
+        echo "iPhone 17 (com.apple.CoreSimulator.SimDeviceType.iPhone-17)"
+        echo "iPhone 16 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro)"
+        echo "iPhone 16 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max)"
+        echo "iPhone 16e (com.apple.CoreSimulator.SimDeviceType.iPhone-16e)"
+        echo "iPhone 16 (com.apple.CoreSimulator.SimDeviceType.iPhone-16)"
+        echo "iPhone 16 Plus (com.apple.CoreSimulator.SimDeviceType.iPhone-16-Plus)"
         echo "iPhone 15 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro)"
+        echo "iPhone 15 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max)"
+        echo "iPhone 15 (com.apple.CoreSimulator.SimDeviceType.iPhone-15)"
+        echo "iPhone 15 Plus (com.apple.CoreSimulator.SimDeviceType.iPhone-15-Plus)"
+        echo "iPhone 14 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro)"
+        echo "iPhone 14 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max)"
+        echo "iPhone 14 (com.apple.CoreSimulator.SimDeviceType.iPhone-14)"
+        echo "iPhone 14 Plus (com.apple.CoreSimulator.SimDeviceType.iPhone-14-Plus)"
+        echo "iPhone SE (3rd generation) (com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation)"
+        echo "iPhone 13 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro)"
+        echo "iPhone 13 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-13-Pro-Max)"
+        echo "iPhone 13 (com.apple.CoreSimulator.SimDeviceType.iPhone-13)"
+        echo "iPhone 13 mini (com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini)"
+        echo "iPhone 12 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro)"
+        echo "iPhone 12 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro-Max)"
+        echo "iPhone 12 (com.apple.CoreSimulator.SimDeviceType.iPhone-12)"
+        echo "iPhone 12 mini (com.apple.CoreSimulator.SimDeviceType.iPhone-12-mini)"
+        echo "iPhone SE (2nd generation) (com.apple.CoreSimulator.SimDeviceType.iPhone-SE-2nd-generation)"
+        echo "iPhone 11 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro)"
+        echo "iPhone 11 Pro Max (com.apple.CoreSimulator.SimDeviceType.iPhone-11-Pro-Max)"
+        echo "iPhone 11 (com.apple.CoreSimulator.SimDeviceType.iPhone-11)"
+        echo "iPhone Xʀ (com.apple.CoreSimulator.SimDeviceType.iPhone-Xʀ)"
+        echo "iPhone Xs (com.apple.CoreSimulator.SimDeviceType.iPhone-Xs)"
+        echo "iPhone Xs Max (com.apple.CoreSimulator.SimDeviceType.iPhone-Xs-Max)"
+        echo "iPhone X (com.apple.CoreSimulator.SimDeviceType.iPhone-X)"
+        echo "iPhone 8 (com.apple.CoreSimulator.SimDeviceType.iPhone-8)"
+        echo "iPhone 8 Plus (com.apple.CoreSimulator.SimDeviceType.iPhone-8-Plus)"
+        echo "iPhone 7 (com.apple.CoreSimulator.SimDeviceType.iPhone-7)"
+        echo "iPhone 7 Plus (com.apple.CoreSimulator.SimDeviceType.iPhone-7-Plus)"
+        echo "iPhone SE (1st generation) (com.apple.CoreSimulator.SimDeviceType.iPhone-SE-1st-generation)"
+        echo "iPhone 6s (com.apple.CoreSimulator.SimDeviceType.iPhone-6s)"
+        echo "iPhone 6s Plus (com.apple.CoreSimulator.SimDeviceType.iPhone-6s-Plus)"
         ;;
       devices)
         echo "== Devices =="
@@ -442,8 +490,8 @@ check "the full log is saved" contains "$(cat "$root/results/myapp-main/$stamp.l
 check "the summary is saved" test -f "$root/results/myapp-main/$stamp.summary"
 check "state/ID.last holds the stamp and result" equals "$(cat "$root/state/myapp-main.last")" "$stamp PASS"
 check "the lock is released after build" test ! -e "$root/locks/myapp-main.lock"
-check "the simulator is created with the last iPhone type and the newest available iOS runtime" equals "$(rec_line 'simctl create')" \
-  "xcrun simctl create mac-env-myapp-main iPhone 15 Pro com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+check "the simulator is created with the newest generation and the newest available iOS runtime" equals "$(rec_line 'simctl create')" \
+  "xcrun simctl create mac-env-myapp-main iPhone 18 Pro com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 check "the device list holds the created udid under the id's name" contains "$(cat "$SIM_DIR/devices")" "mac-env-myapp-main|$udid|"
 run_d build myapp-main
 check "a second build reuses the simulator" equals "$(rec_count 'simctl create')/$(udid_of myapp-main)" "1/$udid"
@@ -460,17 +508,41 @@ check "device and destination_os pick the device type and runtime" equals "$(rec
   "xcrun simctl create mac-env-dev iPhone 15 Pro com.apple.CoreSimulator.SimRuntime.iOS-17-5"
 reset_mac
 mkwork t2
-echo "iPhone 15 Pro" >"$SIM_DIR/create.fail"
+echo "iPhone 18 Pro" >"$SIM_DIR/create.fail"
 run_d build t2
 check "a refused newest type falls back to the next one" equals "$rc/$(rec_count 'simctl create')/$(grep -F 'simctl create' "$REC" | tail -n 1)" \
-  "0/2/xcrun simctl create mac-env-t2 iPhone 15 com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+  "0/2/xcrun simctl create mac-env-t2 iPhone 18 Pro Max com.apple.CoreSimulator.SimRuntime.iOS-18-0"
 check "the fallback simulator is stored" contains "$(cat "$SIM_DIR/devices")" "mac-env-t2|$(udid_of t2)|"
 reset_mac
 mkwork t3
-printf 'iPhone 15 Pro\niPhone 15\n' >"$SIM_DIR/create.fail"
+printf 'iPhone 18 Pro\niPhone 18 Pro Max\n' >"$SIM_DIR/create.fail"
+run_d build t3
+check "refused types are skipped in the sorted order, not the listed order" equals "$rc/$(grep -F 'simctl create' "$REC" | tail -n 1)" \
+  "0/xcrun simctl create mac-env-t3 iPhone 17 com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+reset_mac
+mkwork t3
+: >"$SIM_DIR/create.fail"
+for n in "iPhone 18 Pro" "iPhone 18 Pro Max" "iPhone 17" "iPhone 17 Pro" "iPhone 17 Pro Max" "iPhone 16" "iPhone 16 Pro" "iPhone 16 Pro Max" "iPhone 16 Plus" "iPhone 15" "iPhone 15 Pro"; do
+  echo "$n" >>"$SIM_DIR/create.fail"
+done
 run_d build t3
 check "every type refused: exit 1, no xcodebuild" equals "$rc/$(rec_count 'xcodebuild -')" 1/0
-check "the failure names the types tried" contains "$err" "iPhone 15 Pro, iPhone 15"
+check "the failure names the 10 types tried in the sorted order" contains "$err" \
+  "(device types tried: iPhone 18 Pro, iPhone 18 Pro Max, iPhone 17, iPhone 17 Pro, iPhone 17 Pro Max, iPhone 16, iPhone 16 Pro, iPhone 16 Pro Max, iPhone 16 Plus, iPhone 15)"
+check "the tried list has no SE, Air, Duo or e-model" equals "$(printf '%s' "$err" | grep -cE 'SE|Air|Duo|17e|16e|Xʀ' || true)" 0
+check "no more than 10 types are tried" equals "$(rec_count 'simctl create')" 10
+reset_mac
+mkwork t5
+printf 'iPhone 6s Plus\niPhone 6s\niPhone 7\niPhone SE (1st generation)\niPhone 16 Pro\niPhone 16\niPhone Air\niPhone 17 Pro\n' >"$SIM_DIR/devicetypes.names"
+sed -E 's/^(.*)$/\1 (com.apple.CoreSimulator.SimDeviceType.x)/' "$SIM_DIR/devicetypes.names" >"$SIM_DIR/devicetypes"
+run_d build t5
+check "a stub listing the oldest first still picks the newest" equals "$rc/$(grep -F 'simctl create' "$REC" | tail -n 1)" \
+  "0/xcrun simctl create mac-env-t5 iPhone 17 Pro com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+reset_mac
+mkwork t6
+printf 'iPhone SE (3rd generation) (x.y)\niPhone Air (x.y)\niPhone Duo (x.y)\niPhone 16e (x.y)\n' >"$SIM_DIR/devicetypes"
+run_d build t6
+check "only SE, Air, Duo and e-models listed: no iPhone device type is available" equals "$rc/$(rec_count 'simctl create')/$(contains "$err" 'no iPhone device type is available' && echo msg)" 1/0/msg
 check "the failed setup releases the lock" test ! -e "$root/locks/t3.lock"
 reset_mac
 mkwork t4 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'device=iPhone 15'

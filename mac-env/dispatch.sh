@@ -357,8 +357,11 @@ ensure_sim() {
     [ -n "$device" ] || die "device type '$CFG_DEVICE' is not available"
     devices=$device
   else
-    # Xcode lists older models first, and a pinned runtime may refuse the newest: try from the last backwards.
-    devices=$(printf '%s\n' "$types" | sed -E 's/ \([^()]*\)$//' | grep -E '^iPhone' | awk '{ l[NR] = $0 } END { for (i = NR; i >= 1; i--) print l[i] }' || true)
+    # The order of the Xcode list is not relied on, and a pinned runtime may refuse the newest model: numbered iPhones
+    # only (no SE, Air, Duo or 16e-style names), newest generation first, the plain model before its variants, then listed order.
+    devices=$(printf '%s\n' "$types" | sed -E 's/ \([^()]*\)$//' | LC_ALL=C awk '
+      /^iPhone [0-9]+( .*)?$/ { printf "%05d\t%d\t%05d\t%s\n", $2, (NF == 2 ? 0 : 1), NR, $0 }' |
+      LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2n -k3,3n | cut -f4- || true)
     [ -n "$devices" ] || die "no iPhone device type is available"
   fi
 
