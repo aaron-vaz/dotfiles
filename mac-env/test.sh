@@ -1,0 +1,2081 @@
+#!/usr/bin/env bash
+#
+# Tests for mac-env/dispatch.sh (the Mac-side dispatcher) against a fake HOME and stub xcodebuild, xcrun,
+# plutil and lsof shims that record their argv to a file. Nothing real is touched.
+# Run: bash mac-env/test.sh
+#
+# Layout: shared helpers and shims first, then one section per verb group, then the client sections (bin/mac-env
+# against a scripted stub ssh, and end to end through a stub ssh that execs the real dispatch.sh under the fake HOME).
+# New sections go above the marker near the end, before the summary.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+dispatch=$here/dispatch.sh
+
+tmp=$(mktemp -d)
+bgpids=''
+cleanup() {
+  local p
+  for p in $bgpids; do kill "$p" 2>/dev/null || true; done
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+fails=0
+passes=0
+check() {
+  local name=$1
+  shift
+  if "$@"; then
+    echo "ok   $name"
+    passes=$((passes + 1))
+  else
+    echo "FAIL $name"
+    fails=$((fails + 1))
+  fi
+}
+contains() { case $1 in *"$2"*) return 0 ;; esac; return 1; }
+lacks() { case $1 in *"$2"*) return 1 ;; esac; return 0; }
+equals() { [ "$1" = "$2" ]; }
+dead() { ! kill -0 "$1" 2>/dev/null; }
+
+# ---- fake HOME, shims, records ----
+
+mkdir -p "$tmp/bin" "$tmp/home" "$tmp/sim"
+export HOME=$tmp/home
+export PATH=$tmp/bin:$PATH
+export REC=$tmp/rec.log SIM_DIR=$tmp/sim LSOF_BUSY=$tmp/lsof.busy XB_PID_FILE=$tmp/xb.pid XB_CHILD_FILE=$tmp/xb.child
+root=$HOME/.mac-env
+other_udid=BBBBBBBB-0000-0000-0000-000000000001
+
+# xcodebuild: records its argv and cwd and creates the result bundle. XB_MODE: pass (default), fail, slow (spawns a
+# grandchild sleep, its pid in XB_CHILD_FILE, like xcodebuild's helper processes).
+cat >"$tmp/bin/xcodebuild" <<'EOF'
+#!/bin/sh
+echo "xcodebuild $*" >>"$REC"
+echo "xcodebuild-cwd $PWD" >>"$REC"
+prev=''
+for a in "$@"; do
+  if [ "$prev" = -resultBundlePath ]; then
+    mkdir -p "$a"
+    echo bundle >"$a/Info.plist"
+  fi
+  prev=$a
+done
+case ${XB_MODE:-pass} in
+  pass)
+    echo "Build settings from command line"
+    echo "** TEST SUCCEEDED **"
+    exit 0
+    ;;
+  fail)
+    i=1
+    while [ "$i" -le 100 ]; do
+      printf 'noise-line-%04d\n' "$i"
+      i=$((i + 1))
+    done
+    echo "Foo.swift:10:5: error: cannot find 'x' in scope"
+    echo "Test Case '-[MyAppTests.FooTests testBar]' failed (0.003 seconds)."
+    echo "✘ Test testBaz() failed after 0.1 seconds"
+    i=1
+    while [ "$i" -le 60 ]; do
+      printf 'tail-line-%04d\n' "$i"
+      i=$((i + 1))
+    done
+    exit 65
+    ;;
+  slow)
+    sleep 30 &
+    echo $! >"$XB_CHILD_FILE"
+    echo $$ >"$XB_PID_FILE"
+    wait
+    ;;
+esac
+EOF
+
+# xcrun: only simctl. The devices live in $SIM_DIR/devices as name|udid|state, created udids are counted in $SIM_DIR/n.
+cat >"$tmp/bin/xcrun" <<'EOF'
+#!/bin/sh
+echo "xcrun $*" >>"$REC"
+[ "$1" = simctl ] || exit 1
+shift
+D=$SIM_DIR/devices
+setstate() {
+  awk -F'|' -v u="$1" -v s="$2" 'BEGIN{OFS="|"} $2==u{$3=s} {print}' "$D" >"$D.new" && mv "$D.new" "$D"
+}
+case $1 in
+  list)
+    case $2 in
+      runtimes)
+        echo "== Runtimes =="
+        echo "iOS 17.5 (17.5 - 21F79) - com.apple.CoreSimulator.SimRuntime.iOS-17-5"
+        echo "iOS 18.0 (18.0 - 22A3351) - com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+        echo "iOS 19.0 (19.0 - 23A) - com.apple.CoreSimulator.SimRuntime.iOS-19-0 (unavailable, runtime profile not found)"
+        echo "tvOS 18.0 (18.0 - 22J) - com.apple.CoreSimulator.SimRuntime.tvOS-18-0"
+        ;;
+      devicetypes)
+        echo "== Device Types =="
+        echo "iPad Pro (com.apple.CoreSimulator.SimDeviceType.iPad-Pro)"
+        echo "iPhone 15 (com.apple.CoreSimulator.SimDeviceType.iPhone-15)"
+        echo "iPhone 15 Pro (com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro)"
+        ;;
+      devices)
+        echo "== Devices =="
+        echo "-- iOS 18.0 --"
+        awk -F'|' '{printf "    %s (%s) (%s)\n", $1, $2, $3}' "$D"
+        ;;
+    esac
+    ;;
+  create)
+    # create.fail lists the device types this runtime refuses, one per line.
+    if grep -qxF -- "$3" "$SIM_DIR/create.fail" 2>/dev/null; then
+      echo "Invalid device type: $3" >&2
+      exit 1
+    fi
+    if [ -n "${CREATE_BAD:-}" ]; then
+      echo "not a udid"
+      exit 0
+    fi
+    n=$(cat "$SIM_DIR/n" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" >"$SIM_DIR/n"
+    u=$(printf 'C0FFEE00-0000-0000-0000-%012d' "$n")
+    echo "$2|$u|Shutdown" >>"$D"
+    echo "$u"
+    ;;
+  boot)
+    if grep -q "|$2|Booted" "$D"; then
+      echo "Unable to boot device in current state: Booted" >&2
+      exit 149
+    fi
+    setstate "$2" Booted
+    ;;
+  shutdown) setstate "$2" Shutdown ;;
+  erase) ;;
+  delete)
+    grep -v "|$2|" "$D" >"$D.new" || true
+    mv "$D.new" "$D"
+    ;;
+  io)
+    mkdir -p "$(dirname "$4")"
+    echo png >"$4"
+    ;;
+  bootstatus)
+    if [ "${BS_MODE:-}" = slow ]; then
+      sleep 30 &
+      echo $! >"$XB_CHILD_FILE"
+      echo $$ >"$XB_PID_FILE"
+      wait
+    fi
+    ;;
+  install) ;;
+  launch) echo "com.example.MyApp: 4242" ;;
+esac
+exit 0
+EOF
+
+cat >"$tmp/bin/plutil" <<'EOF'
+#!/bin/sh
+echo "plutil $*" >>"$REC"
+echo com.example.MyApp
+EOF
+
+# lsof: reports a listener only while $LSOF_BUSY exists (exit 1 for no match, like the real one).
+cat >"$tmp/bin/lsof" <<'EOF'
+#!/bin/sh
+echo "lsof $*" >>"$REC"
+if [ -f "$LSOF_BUSY" ]; then
+  echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$tmp/bin/"*
+
+reset_mac() {
+  rm -rf "$root" "$SIM_DIR" "$LSOF_BUSY" "$XB_PID_FILE" "$XB_CHILD_FILE"
+  mkdir -p "$SIM_DIR"
+  echo "other-sim|$other_udid|Booted" >"$SIM_DIR/devices"
+  : >"$REC"
+  XB_MODE=pass
+  export XB_MODE
+}
+
+rec_count() { grep -cF -- "$1" "$REC" || true; }
+rec_line() { grep -F -- "$1" "$REC" | head -n 1 || true; }
+
+# mkwork ID [config line...]: a workdir with a workspace and a project; default config is the workspace plus scheme.
+mkwork() {
+  local id=$1 w
+  shift
+  w=$root/work/$id
+  mkdir -p "$w/MyApp.xcworkspace" "$w/MyApp.xcodeproj"
+  if [ $# -eq 0 ]; then
+    printf 'workspace=MyApp.xcworkspace\nscheme=MyApp\n' >"$w/.mac-env"
+  else
+    printf '%s\n' "$@" >"$w/.mac-env"
+  fi
+}
+
+# Both entry paths. run_d: argv. ssh_d: SSH_ORIGINAL_COMMAND like the client sends it (path word, single spaces).
+# Both set out (stdout), err (stderr) and rc.
+run_d() {
+  set +e
+  out=$(bash "$dispatch" "$@" 2>"$tmp/err" </dev/null)
+  rc=$?
+  set -e
+  err=$(cat "$tmp/err")
+}
+ssh_d() {
+  local cmd=.mac-env/dispatch.sh a
+  for a in "$@"; do cmd="$cmd $a"; done
+  set +e
+  out=$(SSH_ORIGINAL_COMMAND=$cmd bash "$dispatch" 2>"$tmp/err" </dev/null)
+  rc=$?
+  set -e
+  err=$(cat "$tmp/err")
+}
+# run_to_file FILE args...: stdout goes to FILE (binary-safe), sets rc and err.
+run_to_file() {
+  local file=$1
+  shift
+  set +e
+  bash "$dispatch" "$@" >"$file" 2>"$tmp/err" </dev/null
+  rc=$?
+  set -e
+  err=$(cat "$tmp/err")
+}
+
+wait_for() {
+  local i=0
+  while [ ! -e "$1" ] && [ "$i" -lt 100 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ -e "$1" ]
+}
+
+udid_of() { cat "$root/state/$1.udid"; }
+last_line() { printf '%s\n' "$1" | tail -n 1; }
+stamp_of() { printf '%s\n' "$1" | sed -n 's/^STAMP: //p'; }
+snapshot() { (cd "$root" && find . | sort && find . -type f -exec cksum {} + | sort); }
+size_of() { wc -c <"$1" | tr -d ' '; }
+
+# ---- argument and id validation ----
+
+reset_mac
+export PWN=$tmp/pwned
+inj=('a;b' 'a;touch '"$PWN" 'a`touch '"$PWN"'`' 'a$(touch '"$PWN"')' 'a b' '../x' 'a/../b' '-x' '--' 'a|b' 'a&b' 'a>b' "a'b" 'a"b' 'a*b' 'a\b' 'a$b' 'a#b')
+templates=(
+  'build @V@' 'test @V@' 'test @V@ --only x' 'sim @V@ boot' 'run @V@' 'run @V@ -- x' 'screenshot @V@'
+  'status @V@' 'clean @V@' 'fetch @V@ log 20250101T000000Z-1' 'sync @V@ myrepo'
+  'sync myid @V@' 'test myid --only @V@' 'sim myid @V@' 'run myid -- @V@' 'screenshot myid --name @V@'
+  'port-free @V@' 'fetch myid log @V@' 'fetch myid shot @V@' 'fetch myid @V@ x'
+)
+matrix_bad=''
+matrix_runs=0
+for t in "${templates[@]}"; do
+  for v in "${inj[@]}"; do
+    # A launch argument may start with a dash (-AppleLanguages), so these two are valid there.
+    if [ "$t" = 'run myid -- @V@' ] && { [ "$v" = -x ] || [ "$v" = -- ]; }; then continue; fi
+    words=()
+    for w in $t; do
+      [ "$w" != @V@ ] || w=$v
+      words+=("$w")
+    done
+    run_d "${words[@]}"
+    matrix_runs=$((matrix_runs + 1))
+    if [ "$rc" -ne 2 ] || [ -s "$REC" ]; then matrix_bad="$matrix_bad [argv rc=$rc: $t / $v]"; fi
+    # A space splits the command string into two launch arguments, both valid.
+    if [ "$t" = 'run myid -- @V@' ] && [ "$v" = 'a b' ]; then continue; fi
+    ssh_d "${words[@]}"
+    matrix_runs=$((matrix_runs + 1))
+    if [ "$rc" -ne 2 ] || [ -s "$REC" ]; then matrix_bad="$matrix_bad [ssh rc=$rc: $t / $v]"; fi
+  done
+done
+check "injection matrix: $matrix_runs refusals (argv and SSH_ORIGINAL_COMMAND), no tool called" equals "$matrix_bad" ""
+check "injection never executed a command" test ! -e "$PWN"
+check "refused values created nothing under ~/.mac-env" test ! -e "$root"
+
+long_id=$(printf 'a%.0s' $(seq 1 61))
+ok_id=$(printf 'a%.0s' $(seq 1 60))
+run_d status Upper
+check "an uppercase id is refused" equals "$rc" 2
+run_d status a_b
+check "an underscore in an id is refused" equals "$rc" 2
+run_d status "$long_id"
+check "61-char id is refused" equals "$rc" 2
+run_d status "$ok_id"
+check "60-char id is accepted" equals "$rc" 0
+run_d status 'my-app-main'
+check "a valid id is accepted" equals "$rc" 0
+
+for args in 'build' 'build a b' 'test' 'test myid --only' 'test myid x' 'test myid --only a --only' 'sim myid' 'sim myid explode' \
+  'sim myid boot extra' 'run myid x' 'screenshot myid --name' 'screenshot myid x y' 'status' 'status a b' 'clean' \
+  'port-free' 'port-free 1 2' 'fetch myid' 'fetch myid log' 'fetch myid log 20250101T000000Z-1 x' 'sync myid' 'sync myid r x' '--only' '--name' \
+  'build myid --only x'; do
+  # shellcheck disable=SC2086
+  run_d $args
+  check "bad arity or flags refused: $args" equals "$rc" 2
+done
+
+run_d frobnicate
+check "unknown verb exits 2" equals "$rc" 2
+check "unknown verb prints usage to stderr" contains "$err" "usage: dispatch.sh VERB"
+check "unknown verb prints nothing to stdout" equals "$out" ""
+run_d
+check "no verb exits 2" equals "$rc" 2
+ssh_d frobnicate
+check "unknown verb via SSH_ORIGINAL_COMMAND exits 2" equals "$rc" 2
+set +e
+out=$(SSH_ORIGINAL_COMMAND='/bin/sh -c id' bash "$dispatch" 2>/dev/null </dev/null)
+rc=$?
+set -e
+check "an unrelated first word is a verb, not a path to drop" equals "$rc" 2
+
+# ---- SSH_ORIGINAL_COMMAND handling ----
+
+reset_mac
+for first in '.mac-env/dispatch.sh' '~/.mac-env/dispatch.sh' '$HOME/.mac-env/dispatch.sh' "$HOME/.mac-env/dispatch.sh" ''; do
+  set +e
+  out=$(SSH_ORIGINAL_COMMAND="$first status my-app" bash "$dispatch" 2>"$tmp/err" </dev/null)
+  rc=$?
+  set -e
+  check "SSH_ORIGINAL_COMMAND '$first status my-app' runs status" equals "$rc/$(printf '%s' "$out" | head -n 1)" "0/WORKDIR: no"
+done
+set +e
+out=$(SSH_ORIGINAL_COMMAND=$'status my-app\nclean my-app' bash "$dispatch" 2>/dev/null </dev/null)
+rc=$?
+set -e
+check "a newline in SSH_ORIGINAL_COMMAND is refused" equals "$rc" 2
+set +e
+out=$(SSH_ORIGINAL_COMMAND='' bash "$dispatch" status my-app 2>/dev/null </dev/null)
+rc=$?
+set -e
+check "an empty SSH_ORIGINAL_COMMAND falls back to argv" equals "$rc" 0
+set +e
+out=$(SSH_ORIGINAL_COMMAND='   ' bash "$dispatch" 2>/dev/null </dev/null)
+rc=$?
+set -e
+check "a blank SSH_ORIGINAL_COMMAND has no verb" equals "$rc" 2
+set +e
+out=$(SSH_ORIGINAL_COMMAND='.mac-env/dispatch.sh' bash "$dispatch" 2>/dev/null </dev/null)
+rc=$?
+set -e
+check "only the path word has no verb" equals "$rc" 2
+set +e
+out=$(SSH_ORIGINAL_COMMAND='.mac-env/dispatch.sh status my-app' bash "$dispatch" clean other 2>/dev/null </dev/null)
+rc=$?
+set -e
+check "SSH_ORIGINAL_COMMAND wins over argv (a forced command ignores the client argv)" equals "$out" "$(printf 'WORKDIR: no\nSIM: none\nLOCK: none\nLAST: none')"
+
+# ---- .mac-env parsing ----
+
+cfg_refused() {
+  local desc=$1
+  shift
+  reset_mac
+  mkwork cfg "$@"
+  run_d build cfg
+  check "config refused: $desc" equals "$rc" 2
+  check "config refused: $desc (no simulator, no xcodebuild, no lock)" equals "$(rec_count xcodebuild)$(rec_count create)$(ls "$root/locks" 2>/dev/null | wc -l | tr -d ' ')" 000
+}
+cfg_refused 'unknown key' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'configuration=Debug'
+cfg_refused 'duplicate key' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'scheme=Other'
+cfg_refused 'line without =' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'garbage'
+cfg_refused 'no scheme' 'workspace=MyApp.xcworkspace'
+cfg_refused 'workspace and project' 'workspace=MyApp.xcworkspace' 'project=MyApp.xcodeproj' 'scheme=MyApp'
+cfg_refused 'neither workspace nor project' 'scheme=MyApp'
+cfg_refused 'semicolon' 'workspace=MyApp.xcworkspace' 'scheme=My;App'
+cfg_refused 'command substitution' 'workspace=MyApp.xcworkspace' 'scheme=$(id)'
+cfg_refused 'backtick' 'workspace=MyApp.xcworkspace' 'scheme=`id`'
+cfg_refused 'dollar variable' 'workspace=MyApp.xcworkspace' 'scheme=$HOME'
+cfg_refused 'quote' 'workspace=MyApp.xcworkspace' 'scheme=My"App'
+cfg_refused 'dotdot in workspace' 'workspace=a/../MyApp.xcworkspace' 'scheme=MyApp'
+cfg_refused 'absolute workspace' 'workspace=/etc' 'scheme=MyApp'
+cfg_refused 'leading dash' 'workspace=MyApp.xcworkspace' 'scheme=-MyApp'
+cfg_refused 'empty value' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'testplan='
+cfg_refused 'spaces-only value' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'device=   '
+cfg_refused 'missing workspace file' 'workspace=Other.xcworkspace' 'scheme=MyApp'
+cfg_refused 'missing project file' 'project=Other.xcodeproj' 'scheme=MyApp'
+cfg_refused 'bad device value' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' "device=iPhone'x"
+cfg_refused 'bad destination_os value' 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'destination_os=18.0;x'
+reset_mac
+mkwork cfg 'workspace=Link.xcworkspace' 'scheme=MyApp'
+ln -s /etc "$root/work/cfg/Link.xcworkspace"
+run_d build cfg
+check "config refused: workspace is a symlink" equals "$rc" 2
+reset_mac
+run_d build nowork
+check "build without a workdir exits 1" equals "$rc/$(contains "$err" 'run sync first' && echo y)" 1/y
+mkdir -p "$root/work/nofile"
+run_d build nofile
+check "build without a .mac-env file exits 1" equals "$rc/$(contains "$err" '.mac-env' && echo y)" 1/y
+
+reset_mac
+mkwork cfg '# a comment' '' '  workspace = MyApp.xcworkspace  ' 'scheme=My App' 'testplan=Smoke Tests' '   # indented comment'
+run_d build cfg
+check "comments, blank lines, padding and spaces in values are accepted" equals "$rc" 0
+check "a value with spaces reaches xcodebuild as one argument" contains "$(rec_line 'xcodebuild -')" "-scheme My App -testPlan Smoke Tests -destination"
+reset_mac
+mkwork cfg 'project=MyApp.xcodeproj' 'scheme=MyApp'
+run_d build cfg
+check "project key gives -project" contains "$(rec_line 'xcodebuild -')" "xcodebuild -project MyApp.xcodeproj -scheme MyApp -destination"
+check "project key gives no -workspace" lacks "$(rec_line 'xcodebuild -')" "-workspace"
+
+# ---- build ----
+
+reset_mac
+mkwork myapp-main
+run_d build myapp-main
+stamp=$(stamp_of "$out")
+udid=$(udid_of myapp-main)
+check "build passes with exit 0" equals "$rc" 0
+check "stamp has the documented shape" test -n "$(printf '%s' "$stamp" | grep -E '^[0-9]{8}T[0-9]{6}Z-[0-9]+$' || true)"
+check "build runs xcodebuild with the fixed flags" equals "$(rec_line 'xcodebuild -')" \
+  "xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -destination id=$udid -derivedDataPath $root/derived/myapp-main -resultBundlePath $root/results/myapp-main/$stamp.xcresult build-for-testing"
+check "xcodebuild runs in the workdir" equals "$(rec_line xcodebuild-cwd)" "xcodebuild-cwd $root/work/myapp-main"
+check "the last five lines are STAMP LOG SUMMARY XCRESULT RESULT" equals "$(printf '%s\n' "$out" | tail -n 5)" \
+  "$(printf 'STAMP: %s\nLOG: %s\nSUMMARY: %s\nXCRESULT: %s\nRESULT: PASS' "$stamp" "$root/results/myapp-main/$stamp.log" "$root/results/myapp-main/$stamp.summary" "$root/results/myapp-main/$stamp.xcresult")"
+check "RESULT is the final line" equals "$(last_line "$out")" "RESULT: PASS"
+check "the full log is saved" contains "$(cat "$root/results/myapp-main/$stamp.log")" "** TEST SUCCEEDED **"
+check "the summary is saved" test -f "$root/results/myapp-main/$stamp.summary"
+check "state/ID.last holds the stamp and result" equals "$(cat "$root/state/myapp-main.last")" "$stamp PASS"
+check "the lock is released after build" test ! -e "$root/locks/myapp-main.lock"
+check "the simulator is created with the last iPhone type and the newest available iOS runtime" equals "$(rec_line 'simctl create')" \
+  "xcrun simctl create mac-env-myapp-main iPhone 15 Pro com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+check "the device list holds the created udid under the id's name" contains "$(cat "$SIM_DIR/devices")" "mac-env-myapp-main|$udid|"
+run_d build myapp-main
+check "a second build reuses the simulator" equals "$(rec_count 'simctl create')/$(udid_of myapp-main)" "1/$udid"
+grep -v "|$udid|" "$SIM_DIR/devices" >"$SIM_DIR/devices.new" || true
+mv "$SIM_DIR/devices.new" "$SIM_DIR/devices"
+run_d build myapp-main
+check "a udid simctl no longer lists is replaced by a new simulator" equals "$(rec_count 'simctl create')/$([ "$(udid_of myapp-main)" != "$udid" ] && echo new)" "2/new"
+check "no simctl call touched the other simulator" equals "$(rec_count "$other_udid")" 0
+
+reset_mac
+mkwork dev 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'device=iPhone 15 Pro' 'destination_os=17.5'
+run_d build dev
+check "device and destination_os pick the device type and runtime" equals "$(rec_line 'simctl create')" \
+  "xcrun simctl create mac-env-dev iPhone 15 Pro com.apple.CoreSimulator.SimRuntime.iOS-17-5"
+reset_mac
+mkwork t2
+echo "iPhone 15 Pro" >"$SIM_DIR/create.fail"
+run_d build t2
+check "a refused newest type falls back to the next one" equals "$rc/$(rec_count 'simctl create')/$(grep -F 'simctl create' "$REC" | tail -n 1)" \
+  "0/2/xcrun simctl create mac-env-t2 iPhone 15 com.apple.CoreSimulator.SimRuntime.iOS-18-0"
+check "the fallback simulator is stored" contains "$(cat "$SIM_DIR/devices")" "mac-env-t2|$(udid_of t2)|"
+reset_mac
+mkwork t3
+printf 'iPhone 15 Pro\niPhone 15\n' >"$SIM_DIR/create.fail"
+run_d build t3
+check "every type refused: exit 1, no xcodebuild" equals "$rc/$(rec_count 'xcodebuild -')" 1/0
+check "the failure names the types tried" contains "$err" "iPhone 15 Pro, iPhone 15"
+check "the failed setup releases the lock" test ! -e "$root/locks/t3.lock"
+reset_mac
+mkwork t4 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'device=iPhone 15'
+echo "iPhone 15" >"$SIM_DIR/create.fail"
+run_d build t4
+check "an explicit device is tried alone" equals "$rc/$(rec_count 'simctl create')" 1/1
+reset_mac
+mkwork dev 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'device=iPhone 99'
+run_d build dev
+check "an unknown device type exits 1 before xcodebuild" equals "$rc/$(rec_count 'xcodebuild -')" 1/0
+check "a failed setup releases the lock" test ! -e "$root/locks/dev.lock"
+reset_mac
+mkwork dev 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'destination_os=12.0'
+run_d build dev
+check "an unknown runtime exits 1 before xcodebuild" equals "$rc/$(rec_count 'xcodebuild -')" 1/0
+
+# ---- test ----
+
+reset_mac
+mkwork t1 'workspace=MyApp.xcworkspace' 'scheme=MyApp' 'testplan=MyPlan'
+run_d test t1 --only MyAppTests/FooTests/testBar --only MyAppTests/BazTests
+stamp=$(stamp_of "$out")
+udid=$(udid_of t1)
+check "test passes with exit 0 and RESULT: PASS" equals "$rc/$(last_line "$out")" "0/RESULT: PASS"
+check "test passes the fixed flags, -testPlan and one -only-testing per --only" equals "$(rec_line 'xcodebuild -')" \
+  "xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -testPlan MyPlan -destination id=$udid -derivedDataPath $root/derived/t1 -resultBundlePath $root/results/t1/$stamp.xcresult -only-testing:MyAppTests/FooTests/testBar -only-testing:MyAppTests/BazTests test"
+reset_mac
+mkwork t2
+run_d test t2
+check "test without --only passes no -only-testing" equals "$(rec_count -only-testing)" 0
+check "test ends with the test action" contains "$(rec_line 'xcodebuild -')" "$(stamp_of "$out").xcresult test"
+
+reset_mac
+mkwork f1
+XB_MODE=fail run_d build f1
+stamp=$(stamp_of "$out")
+check "a failing build exits 1" equals "$rc" 1
+check "RESULT: FAIL is the final line" equals "$(last_line "$out")" "RESULT: FAIL"
+check "the trimmed view has the error line" contains "$out" "Foo.swift:10:5: error: cannot find 'x' in scope"
+check "the trimmed view has the failing test case" contains "$out" "Test Case '-[MyAppTests.FooTests testBar]' failed (0.003 seconds)."
+check "the trimmed view has the failing test marker line" contains "$out" "✘ Test testBaz() failed after 0.1 seconds"
+check "the trimmed view has the last log lines" contains "$out" "tail-line-0060"
+check "the trimmed view drops the early noise" lacks "$out" "noise-line-0001"
+check "the full log keeps the early noise" contains "$(cat "$root/results/f1/$stamp.log")" "noise-line-0001"
+check "the summary file is the trimmed view without the path lines" equals "$(cat "$root/results/f1/$stamp.summary")" "$(printf '%s\n' "$out" | sed -n '1,/^tail-line-0060$/p')"
+check "the failing result is recorded" equals "$(cat "$root/state/f1.last")" "$stamp FAIL"
+check "the lock is released after a failed build" test ! -e "$root/locks/f1.lock"
+check "the path lines still follow a failure in order" equals "$(printf '%s\n' "$out" | tail -n 5 | cut -d: -f1 | tr '\n' ' ')" "STAMP LOG SUMMARY XCRESULT RESULT "
+
+# ---- lock ----
+
+reset_mac
+mkwork l1
+sleep 60 &
+holder=$!
+bgpids="$bgpids $holder"
+mkdir -p "$root/locks/l1.lock"
+echo "$holder" >"$root/locks/l1.lock/pid"
+run_d build l1
+check "a lock held by a live pid exits 4" equals "$rc" 4
+check "the message names the holder" contains "$err" "locked by pid $holder"
+check "nothing ran while locked" equals "$(rec_count xcodebuild)$(rec_count simctl)" 00
+check "the foreign lock stays in place" equals "$(cat "$root/locks/l1.lock/pid")" "$holder"
+run_d test l1 --only X
+check "test is refused while locked" equals "$rc" 4
+kill "$holder"
+sleep 0 &
+deadpid=$!
+wait "$deadpid"
+echo "$deadpid" >"$root/locks/l1.lock/pid"
+run_d build l1
+check "a stale lock (dead pid) is cleared and the build runs" equals "$rc/$(rec_count 'xcodebuild -')" 0/1
+check "the stale lock is gone after the build" test ! -e "$root/locks/l1.lock"
+check "clearing a stale lock leaves nothing behind in locks" equals "$(ls "$root/locks" | wc -l | tr -d ' ')" 0
+
+# the reaper guard: a late reaper never removes a live lock, and a reap dir is cleaned up
+reset_mac
+mkwork k1
+sleep 60 &
+livepid=$!
+bgpids="$bgpids $livepid"
+mkdir -p "$root/locks/k1.lock"
+echo "$livepid" >"$root/locks/k1.lock/pid"
+mkdir -p "$root/locks/k1.lock.reap.$deadpid"
+run_d build k1
+check "a live lock with a stray reap dir exits 4 and is kept" equals "$rc/$(cat "$root/locks/k1.lock/pid")" "4/$livepid"
+rm -rf "$root/locks/k1.lock.reap.$deadpid"
+# a late reaper read the dead pid earlier, then another process took the lock: under the reap dir it
+# re-reads the pid, sees the live one and removes nothing (lock_reap sourced from the dispatcher)
+reap_out=$(
+  eval "$(sed -n '/^path_mtime() {/,/^}/p;/^lock_dir_old() {/,/^}/p;/^lock_reap() {/,/^}/p' "$dispatch")"
+  REAP_DIR=''
+  LOCK_DIR=$root/locks/k1.lock
+  lock_reap "$deadpid" "$deadpid"
+  cat "$LOCK_DIR/pid"
+  ls "$root/locks" | tr '\n' ' '
+)
+check "a late reaper never removes a live lock and leaves no reap dir" equals "$reap_out" "$livepid
+k1.lock "
+# stale lock and a leftover reap dir for the same dead pid: the reaper is blocked, the lock stays, exit 4
+echo "$deadpid" >"$root/locks/k1.lock/pid"
+mkdir -p "$root/locks/k1.lock.reap.$deadpid"
+run_d build k1
+check "a stale lock behind a fresh reap dir exits 4 and stays" equals "$rc/$(cat "$root/locks/k1.lock/pid")/$(rec_count xcodebuild)" "4/$deadpid/0"
+# a reap dir older than 10 s is a dead reaper's: it is cleared, the stale lock is reaped and the build runs
+touch -t 200001010000 "$root/locks/k1.lock.reap.$deadpid"
+run_d build k1
+check "a stale lock behind an old reap dir is cleared and the build runs" equals "$rc/$(rec_count 'xcodebuild -')/$(ls "$root/locks" | wc -l | tr -d ' ')" 0/1/0
+mkdir -p "$root/locks/k1.lock"
+echo "$deadpid" >"$root/locks/k1.lock/pid"
+run_d build k1
+check "a stale lock without a reap dir is cleared and the build runs" equals "$rc/$(rec_count 'xcodebuild -')" 0/2
+check "no lock or reap dir is left after the build" equals "$(ls "$root/locks" | wc -l | tr -d ' ')" 0
+# clean removes reap leftovers
+mkdir -p "$root/locks/k1.lock.reap.12345" "$root/locks/k1.lock.reap.empty"
+run_d clean k1
+check "clean removes reap leftovers" equals "$rc/$(ls "$root/locks" | wc -l | tr -d ' ')" 0/0
+kill "$livepid"
+
+# a lock with no pid: younger than 10 s exits 4 (holder may be between mkdir and the pid write), older is cleared
+reset_mac
+mkwork e1
+mkdir -p "$root/locks/e1.lock"
+run_d build e1
+check "an empty-pid lock younger than 10 s exits 4 naming unknown" equals "$rc/$(contains "$err" 'locked by pid unknown' && echo y)/$(test -d "$root/locks/e1.lock" && echo kept)" 4/y/kept
+check "nothing ran behind a young empty-pid lock" equals "$(rec_count xcodebuild)$(rec_count simctl)" 00
+: >"$root/locks/e1.lock/pid"
+run_d build e1
+check "an empty pid file in a young lock exits 4" equals "$rc" 4
+touch -t 202001010000 "$root/locks/e1.lock"
+run_d build e1
+check "an empty-pid lock older than 10 s is cleared and the build runs" equals "$rc/$(rec_count 'xcodebuild -')" 0/1
+check "nothing is left in locks after clearing an empty-pid lock" equals "$(ls "$root/locks" | wc -l | tr -d ' ')" 0
+# an old lock that gets a live pid is not touched
+mkdir -p "$root/locks/e1.lock"
+sleep 60 &
+livepid=$!
+bgpids="$bgpids $livepid"
+echo "$livepid" >"$root/locks/e1.lock/pid"
+touch -t 202001010000 "$root/locks/e1.lock"
+run_d build e1
+check "an old lock with a live pid is kept" equals "$rc/$(cat "$root/locks/e1.lock/pid")" "4/$livepid"
+kill "$livepid"
+
+# lock_release removes only a lock whose pid file is ours: source the release function and run it on a foreign lock
+reset_mac
+mkdir -p "$root/locks/o1.lock"
+echo 1 >"$root/locks/o1.lock/pid"
+release_out=$(
+  eval "$(sed -n '/^lock_release() {/,/^}/p' "$dispatch")"
+  LOCK_HELD=1
+  LOCK_DIR=$root/locks/o1.lock
+  lock_release
+  test -d "$LOCK_DIR" && echo kept
+  echo $$ >"$LOCK_DIR/pid"
+  LOCK_HELD=1
+  lock_release
+  test -d "$LOCK_DIR" || echo removed
+)
+check "lock_release keeps a lock with a foreign pid and removes our own" equals "$release_out" "kept
+removed"
+
+# run and sim take the lock for their duration
+reset_mac
+mkwork r1
+run_d build r1
+mkdir -p "$root/derived/r1/Build/Products/Debug-iphonesimulator/MyApp.app"
+echo plist >"$root/derived/r1/Build/Products/Debug-iphonesimulator/MyApp.app/Info.plist"
+run_d run r1
+check "run succeeds and releases the lock" equals "$rc/$(test -e "$root/locks/r1.lock" || echo gone)" 0/gone
+run_d sim r1 boot
+check "sim boot succeeds and releases the lock" equals "$rc/$(test -e "$root/locks/r1.lock" || echo gone)" 0/gone
+
+# the lock is taken before .mac-env is parsed: a build started during a sync gets exit 4, not a parse error
+reset_mac
+mkwork l2 'bogus=1'
+run_d build l2
+check "without a lock a bad .mac-env is a usage error" equals "$rc" 2
+sleep 60 &
+holder=$!
+bgpids="$bgpids $holder"
+mkdir -p "$root/locks/l2.lock"
+echo "$holder" >"$root/locks/l2.lock/pid"
+run_d build l2
+check "a locked id exits 4 before .mac-env is parsed" equals "$rc/$(contains "$err" "locked by pid $holder" && echo y)" 4/y
+run_d test l2
+check "test is locked before .mac-env is parsed" equals "$rc" 4
+
+# sim reset|delete|shutdown and run are refused while a live pid holds the lock
+reset_mac
+mkwork l3
+run_d build l3
+: >"$REC"
+holder3=$holder
+mkdir -p "$root/locks/l3.lock"
+echo "$holder3" >"$root/locks/l3.lock/pid"
+for act in boot shutdown reset delete; do
+  run_d sim l3 "$act"
+  check "sim $act is refused while locked (exit 4, names the holder)" equals "$rc/$(contains "$err" "locked by pid $holder3" && echo y)" 4/y
+done
+run_d run l3
+check "run is refused while locked" equals "$rc/$(contains "$err" "locked by pid $holder3" && echo y)" 4/y
+check "nothing touched the simulator while locked" equals "$(rec_count 'simctl')" 0
+run_d sim l3 boot
+check "sim boot is refused while locked" equals "$rc/$(contains "$err" "locked by pid $holder3" && echo y)" 4/y
+kill "$holder"
+
+for sig in TERM HUP; do
+  reset_mac
+  mkwork sig
+  XB_MODE=slow bash "$dispatch" build sig >"$tmp/sig.out" 2>&1 </dev/null &
+  dpid=$!
+  bgpids="$bgpids $dpid"
+  check "$sig: the slow xcodebuild started" wait_for "$XB_PID_FILE"
+  xpid=$(cat "$XB_PID_FILE")
+  gpid=$(cat "$XB_CHILD_FILE")
+  check "$sig: the xcodebuild stand-in has a live grandchild" kill -0 "$gpid"
+  check "$sig: the lock holds the dispatcher pid during the build" equals "$(cat "$root/locks/sig.lock/pid")" "$dpid"
+  run_d build sig
+  check "$sig: a second dispatcher is refused with exit 4 naming the holder" equals "$rc/$(contains "$err" "locked by pid $dpid" && echo y)" 4/y
+  kill -"$sig" "$dpid"
+  set +e
+  wait "$dpid"
+  drc=$?
+  set -e
+  if [ "$sig" = TERM ]; then want=143; else want=129; fi
+  check "$sig: the dispatcher exits $want" equals "$drc" "$want"
+  check "$sig: the lock is released" test ! -e "$root/locks/sig.lock"
+  check "$sig: the xcodebuild child is killed, no orphan" dead "$xpid"
+  check "$sig: the xcodebuild grandchild is killed too (process group)" dead "$gpid"
+done
+
+# a signal during a slow simctl call (bootstatus in run) releases the lock and stops the call
+reset_mac
+mkwork sigb
+mkdir -p "$root/derived/sigb/Build/Products/Debug-iphonesimulator/MyApp.app"
+echo plist >"$root/derived/sigb/Build/Products/Debug-iphonesimulator/MyApp.app/Info.plist"
+BS_MODE=slow bash "$dispatch" run sigb >"$tmp/sigb.out" 2>&1 </dev/null &
+dpid=$!
+bgpids="$bgpids $dpid"
+check "sim signal: the slow bootstatus started" wait_for "$XB_PID_FILE"
+xpid=$(cat "$XB_PID_FILE")
+gpid=$(cat "$XB_CHILD_FILE")
+check "sim signal: the lock holds the dispatcher pid" equals "$(cat "$root/locks/sigb.lock/pid")" "$dpid"
+kill -TERM "$dpid"
+set +e
+wait "$dpid"
+drc=$?
+set -e
+check "sim signal: the dispatcher exits 143" equals "$drc" 143
+check "sim signal: the lock is released" test ! -e "$root/locks/sigb.lock"
+check "sim signal: the simctl child is killed" dead "$xpid"
+check "sim signal: the simctl grandchild is killed" dead "$gpid"
+check "sim signal: install never ran" equals "$(rec_count 'simctl install')" 0
+
+# ---- fetch ----
+
+reset_mac
+mkwork fe
+run_d build fe
+stamp=$(stamp_of "$out")
+for kind in log summary xcresult; do
+  run_to_file "$tmp/o.tar" fetch fe "$kind" "$stamp"
+  check "fetch $kind exits 0" equals "$rc" 0
+  check "fetch $kind returns a tar of exactly $stamp.$kind" equals "$(tar -tf "$tmp/o.tar" | head -n 1 | sed 's:/$::')" "$stamp.$kind"
+done
+mkdir -p "$root/results/fe/shots"
+echo png >"$root/results/fe/shots/home.png"
+run_to_file "$tmp/o.tar" fetch fe shot home
+check "fetch shot returns shots/NAME.png" equals "$rc/$(tar -tf "$tmp/o.tar")" "0/shots/home.png"
+check "the fetched file has the content" equals "$(tar -xOf "$tmp/o.tar")" png
+for bad in 'log ../fe/x' 'log /etc/passwd' 'log -x' 'log 20250101T000000Z' 'log 20250101T000000Z-1/../../x' 'log 20250101t000000Z-1' \
+  'bogus 20250101T000000Z-1' 'shot ../../x' 'shot a/b' 'shot /etc/passwd' 'shot -x' 'shot .hidden' 'shot a..b'; do
+  # shellcheck disable=SC2086
+  run_to_file "$tmp/o.tar" fetch fe $bad
+  check "fetch refuses: $bad" equals "$rc/$(size_of "$tmp/o.tar")" 2/0
+done
+run_to_file "$tmp/o.tar" fetch ../etc log "$stamp"
+check "fetch refuses an id with .." equals "$rc/$(size_of "$tmp/o.tar")" 2/0
+run_to_file "$tmp/o.tar" fetch fe log 20250101T000000Z-1
+check "fetch of a missing result exits 1" equals "$rc/$(size_of "$tmp/o.tar")" 1/0
+ln -s /etc/hostname "$root/results/fe/20250101T000000Z-2.log"
+run_to_file "$tmp/o.tar" fetch fe log 20250101T000000Z-2
+check "fetch refuses a symlink" equals "$rc/$(size_of "$tmp/o.tar")" 1/0
+mkdir -p "$root/results/other"
+echo secret >"$root/results/other/20250101T000000Z-3.log"
+run_to_file "$tmp/o.tar" fetch fe log 20250101T000000Z-3
+check "fetch never reads another id's results" equals "$rc/$(size_of "$tmp/o.tar")" 1/0
+
+# ---- clean ----
+
+reset_mac
+mkwork c1
+mkwork c2
+run_d build c1
+run_d build c2
+mkdir -p "$root/derived/c1" "$root/derived/c2" "$root/repos/app.git"
+udid=$(udid_of c1)
+udid2=$(udid_of c2)
+echo x >"$root/state/c1.synced"
+echo x >"$root/state/c1.index"
+sleep 60 &
+holder=$!
+bgpids="$bgpids $holder"
+mkdir -p "$root/locks/c1.lock"
+echo "$holder" >"$root/locks/c1.lock/pid"
+run_d clean c1
+check "clean refuses while locked (exit 4)" equals "$rc" 4
+check "a refused clean removes nothing" test -d "$root/work/c1" -a -d "$root/derived/c1" -a -d "$root/results/c1" -a -f "$root/state/c1.udid"
+check "a refused clean keeps the simulator" contains "$(cat "$SIM_DIR/devices")" "$udid"
+kill "$holder"
+rm -rf "$root/locks/c1.lock"
+xcrun simctl boot "$udid" >/dev/null
+: >"$REC"
+run_d clean c1
+check "clean exits 0" equals "$rc" 0
+check "clean removes work, derived, results and state of the id" equals "$(ls -d "$root/work/c1" "$root/derived/c1" "$root/results/c1" "$root"/state/c1.* 2>/dev/null | wc -l | tr -d ' ')" 0
+check "clean removes the id's simulator" lacks "$(cat "$SIM_DIR/devices")" "$udid"
+check "clean shuts a booted simulator down before deleting it" equals "$(grep -F 'simctl' "$REC" | grep -E 'shutdown|delete' | tr '\n' '|')" "xcrun simctl shutdown $udid|xcrun simctl delete $udid|"
+check "clean leaves the other id alone" test -d "$root/work/c2" -a -d "$root/derived/c2" -a -f "$root/state/c2.udid" -a -d "$root/results/c2"
+check "clean leaves the other simulators alone" contains "$(cat "$SIM_DIR/devices")" "$udid2"
+check "clean leaves the shared bare repos alone" test -d "$root/repos/app.git"
+check "clean releases its lock" test ! -e "$root/locks/c1.lock"
+run_d clean c1
+check "clean is idempotent" equals "$rc" 0
+check "no clean call touched the other simulators" equals "$(rec_count "$other_udid")$(rec_count "$udid2")" 00
+
+# ---- sim ----
+
+reset_mac
+mkwork s1
+mkwork s2
+run_d build s1
+run_d build s2
+udid=$(udid_of s1)
+udid2=$(udid_of s2)
+: >"$REC"
+run_d sim s1 boot
+check "sim boot boots the id's simulator" equals "$rc/$(rec_line 'simctl boot')" "0/xcrun simctl boot $udid"
+run_d sim s1 boot
+check "sim boot on a booted simulator does not boot again" equals "$rc/$(rec_count 'simctl boot')" 0/1
+run_d sim s1 shutdown
+check "sim shutdown shuts it down" equals "$rc/$(rec_line 'simctl shutdown')" "0/xcrun simctl shutdown $udid"
+run_d sim s1 shutdown
+check "sim shutdown on a shut down simulator does nothing" equals "$rc/$(rec_count 'simctl shutdown')" 0/1
+run_d sim s1 boot
+run_d sim s1 reset
+check "sim reset shuts down then erases" equals "$rc/$(grep -E 'simctl (shutdown|erase)' "$REC" | tail -n 2 | tr '\n' '|')" "0/xcrun simctl shutdown $udid|xcrun simctl erase $udid|"
+run_d sim s1 delete
+check "sim delete deletes the simulator and the udid file" equals "$rc/$(rec_line 'simctl delete')/$(test -e "$root/state/s1.udid" || echo gone)" "0/xcrun simctl delete $udid/gone"
+check "every mutating simctl call named the id's own udid" equals "$(grep -E 'simctl (boot|shutdown|erase|delete)' "$REC" | grep -vc "$udid" || true)" 0
+check "no simctl call named the other simulators" equals "$(rec_count "$other_udid")$(rec_count "$udid2")" 00
+run_d sim s1 shutdown
+check "sim shutdown without a simulator exits 1" equals "$rc" 1
+run_d sim s1 reset
+check "sim reset without a simulator exits 1" equals "$rc" 1
+run_d sim s1 delete
+check "sim delete without a simulator exits 0" equals "$rc" 0
+rm -rf "$root/work/s1"
+run_d sim s1 boot
+check "sim boot without a workdir exits 1" equals "$rc" 1
+
+# ---- port-free ----
+
+reset_mac
+run_d port-free 8080
+check "port-free exits 0 when nothing listens" equals "$rc" 0
+check "port-free asks lsof for a listener on any address" equals "$(rec_line lsof)" "lsof -nP -iTCP:8080 -sTCP:LISTEN"
+: >"$LSOF_BUSY"
+run_d port-free 8080
+check "port-free exits 1 when something listens" equals "$rc" 1
+rm -f "$LSOF_BUSY"
+: >"$REC"
+for p in 0 00 070 65536 123456 abc '80;x' -1 '' '8 0' 8080.5; do
+  run_d port-free "$p"
+  check "port-free refuses '$p'" equals "$rc" 2
+done
+check "a refused port never reaches lsof" equals "$(rec_count lsof)" 0
+run_d port-free 1
+check "port 1 is valid" equals "$rc" 0
+run_d port-free 65535
+check "port 65535 is valid" equals "$rc" 0
+
+# ---- status ----
+
+reset_mac
+mkwork st
+run_d build st
+udid=$(udid_of st)
+echo "abc123" >"$root/state/st.synced"
+echo "2026-01-02T03:04:05Z" >"$root/state/st.synced_at"
+sleep 60 &
+holder=$!
+bgpids="$bgpids $holder"
+mkdir -p "$root/locks/st.lock"
+echo "$holder" >"$root/locks/st.lock/pid"
+stamp=$(cut -d' ' -f1 "$root/state/st.last")
+before=$(snapshot)
+: >"$REC"
+run_d status st
+check "status exits 0" equals "$rc" 0
+check "status shows the workdir and the sync time" contains "$out" "$(printf 'WORKDIR: yes\nSYNCED_AT: 2026-01-02T03:04:05Z\nSYNCED: abc123')"
+check "status shows the simulator state" contains "$out" "SIM: $udid Shutdown"
+check "status shows the lock holder" contains "$out" "LOCK: $holder"
+check "status shows the last result" contains "$out" "LAST: $stamp PASS"
+check "status changed nothing under ~/.mac-env" equals "$(snapshot)" "$before"
+check "status only listed simulators" equals "$(rec_count xcrun)/$(rec_count 'simctl list devices')" 1/1
+kill "$holder"
+sleep 0 &
+deadpid=$!
+wait "$deadpid"
+echo "$deadpid" >"$root/locks/st.lock/pid"
+before=$(snapshot)
+run_d status st
+check "status reports a stale lock as none and does not clear it" equals "$(contains "$out" 'LOCK: none' && echo y)/$([ "$(snapshot)" = "$before" ] && echo same)" y/same
+run_d status never-synced
+check "status of an unknown id reports no workdir, no simulator" equals "$out" "$(printf 'WORKDIR: no\nSIM: none\nLOCK: none\nLAST: none')"
+check "status of an unknown id creates nothing" test ! -e "$root/work/never-synced" -a ! -e "$root/state/never-synced.udid"
+
+# ---- sync ----
+
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@localhost GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@localhost
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+# sync_d ID REPO BUNDLE: runs the dispatcher with the bundle on stdin (argv entry). ssync_d: same via SSH_ORIGINAL_COMMAND.
+sync_d() {
+  set +e
+  out=$(bash "$dispatch" sync "$1" "$2" 2>"$tmp/err" <"$3")
+  rc=$?
+  set -e
+  err=$(cat "$tmp/err")
+}
+ssync_d() {
+  set +e
+  out=$(SSH_ORIGINAL_COMMAND=".mac-env/dispatch.sh sync $1 $2" bash "$dispatch" 2>"$tmp/err" <"$3")
+  rc=$?
+  set -e
+  err=$(cat "$tmp/err")
+}
+# src_commit ID MESSAGE: commits the working tree of $tmp/src and points refs/mac-env/ID at it.
+src_commit() {
+  git -C "$tmp/src" add -A
+  git -C "$tmp/src" commit -q -m "$2" --allow-empty
+  git -C "$tmp/src" update-ref "refs/mac-env/$1" HEAD
+}
+
+reset_mac
+rm -rf "$tmp/src"
+git init -q "$tmp/src"
+mkdir -p "$tmp/src/Sources"
+echo one >"$tmp/src/Sources/a.swift"
+echo two >"$tmp/src/Sources/gone.swift"
+echo cfg >"$tmp/src/.mac-env"
+src_commit appa first
+c1=$(git -C "$tmp/src" rev-parse HEAD)
+git -C "$tmp/src" bundle create "$tmp/full1.bundle" refs/mac-env/appa 2>/dev/null
+
+sync_d appa myrepo "$tmp/full1.bundle"
+check "sync of a full bundle exits 0" equals "$rc" 0
+check "sync prints SYNCED: <sha>" equals "$out" "SYNCED: $c1"
+check "sync checks out the tree into work/ID" equals "$(cat "$root/work/appa/Sources/a.swift")" one
+check "sync writes state/ID.synced" equals "$(cat "$root/state/appa.synced")" "$c1"
+check "sync writes state/ID.synced_at" test -s "$root/state/appa.synced_at"
+check "sync keeps the ref in the bare repo" equals "$(git --git-dir="$root/repos/myrepo.git" rev-parse refs/mac-env/appa)" "$c1"
+head_before=$(cat "$root/repos/myrepo.git/HEAD")
+check "sync created no temp files behind" equals "$(ls "$root" | grep -c '^sync\.' || true)" 0
+check "sync called no build tool" equals "$(wc -c <"$REC" | tr -d ' ')" 0
+
+echo built >"$root/work/appa/mac-created.o"
+mkdir -p "$root/work/appa/Build"
+echo out >"$root/work/appa/Build/out.bin"
+git -C "$tmp/src" rm -q Sources/gone.swift
+echo three >"$tmp/src/Sources/b.swift"
+echo changed >"$tmp/src/Sources/a.swift"
+src_commit appa second
+c2=$(git -C "$tmp/src" rev-parse HEAD)
+git -C "$tmp/src" bundle create "$tmp/inc2.bundle" refs/mac-env/appa "^$c1" 2>/dev/null
+sync_d appa myrepo "$tmp/inc2.bundle"
+check "an incremental bundle (^prev) is accepted" equals "$rc/$out" "0/SYNCED: $c2"
+check "(a) a file deleted from the tree disappears from work/ID" test ! -e "$root/work/appa/Sources/gone.swift"
+check "a changed file is updated" equals "$(cat "$root/work/appa/Sources/a.swift")" changed
+check "a new file appears" equals "$(cat "$root/work/appa/Sources/b.swift")" three
+check "(b) a file the Mac created stays" equals "$(cat "$root/work/appa/mac-created.o")" built
+check "(b) build output the Mac created stays" equals "$(cat "$root/work/appa/Build/out.bin")" out
+check "(h) the bare repo HEAD is unchanged" equals "$(cat "$root/repos/myrepo.git/HEAD")" "$head_before"
+check "the synced sha moved" equals "$(cat "$root/state/appa.synced")" "$c2"
+
+echo four >"$tmp/src/Sources/c.swift"
+src_commit appa third
+c3=$(git -C "$tmp/src" rev-parse HEAD)
+git -C "$tmp/src" bundle create "$tmp/inc3.bundle" refs/mac-env/appa "^$c2" 2>/dev/null
+rm -rf "$root/repos/myrepo.git" "$root/state/appa.synced"
+sync_d appa myrepo "$tmp/inc3.bundle"
+check "(d) a bundle whose prerequisite the Mac lacks exits 3" equals "$rc" 3
+check "(d) the exit-3 message names the missing prerequisite" contains "$err" "prerequisite"
+check "(d) nothing was checked out on exit 3" test ! -e "$root/work/appa/Sources/c.swift"
+check "(d) no temp file is left after exit 3" equals "$(ls "$root" | grep -c '^sync\.' || true)" 0
+git -C "$tmp/src" bundle create "$tmp/full3.bundle" refs/mac-env/appa 2>/dev/null
+sync_d appa myrepo "$tmp/full3.bundle"
+check "a full bundle after exit 3 is accepted" equals "$rc/$out" "0/SYNCED: $c3"
+
+echo 'this is not a bundle' >"$tmp/garbage.bundle"
+sync_d appa myrepo "$tmp/garbage.bundle"
+check "(e) a garbage bundle exits 1" equals "$rc" 1
+check "(e) a garbage bundle says so, not 'prerequisite'" equals "$(contains "$err" corrupt && echo y)/$(contains "$err" prerequisite && echo y)" y/
+: >"$tmp/empty.bundle"
+sync_d appa myrepo "$tmp/empty.bundle"
+check "an empty stdin exits 1" equals "$rc" 1
+check "after refused bundles the tree is intact" equals "$(cat "$root/work/appa/Sources/c.swift")" four
+
+git -C "$tmp/src" update-ref refs/mac-env/other HEAD
+git -C "$tmp/src" bundle create "$tmp/wrongref.bundle" refs/mac-env/other 2>/dev/null
+sync_d appa myrepo "$tmp/wrongref.bundle"
+check "a bundle without the id's ref exits 1" equals "$rc" 1
+
+mkdir -p "$root/locks/appa.lock"
+sleep 30 &
+holder=$!
+bgpids="$bgpids $holder"
+echo "$holder" >"$root/locks/appa.lock/pid"
+before=$(snapshot)
+sync_d appa myrepo "$tmp/inc3.bundle"
+check "(f) sync while locked exits 4" equals "$rc" 4
+check "(f) the lock message names the holder" contains "$err" "locked by pid $holder"
+check "(f) a refused sync changes nothing" equals "$(snapshot)" "$before"
+kill "$holder"
+wait "$holder" 2>/dev/null || true
+rm -rf "$root/locks/appa.lock"
+
+# (g) two ids from one REPO
+echo other >"$tmp/src/Sources/only-b.swift"
+src_commit appb "second id"
+cb=$(git -C "$tmp/src" rev-parse HEAD)
+git -C "$tmp/src" bundle create "$tmp/appb.bundle" refs/mac-env/appb 2>/dev/null
+sync_d appb myrepo "$tmp/appb.bundle"
+check "(g) the second id syncs into the same bare repo" equals "$rc/$out" "0/SYNCED: $cb"
+check "(g) the second id has its own workdir" equals "$(cat "$root/work/appb/Sources/only-b.swift")" other
+check "(g) the first id's workdir is undisturbed" equals "$(test -e "$root/work/appa/Sources/only-b.swift" && echo leak || echo clean)" clean
+check "(g) the first id's sha is undisturbed" equals "$(cat "$root/state/appa.synced")" "$c3"
+check "(g) each id has its own index file" test -f "$root/state/appa.index" -a -f "$root/state/appb.index"
+check "(g) one bare repo serves both ids" equals "$(ls "$root/repos")" myrepo.git
+check "(g) both refs live in the bare repo" equals "$(git --git-dir="$root/repos/myrepo.git" for-each-ref --format='%(refname)' refs/mac-env | tr '\n' ' ')" "refs/mac-env/appa refs/mac-env/appb "
+check "(h) the bare repo HEAD is still unchanged" equals "$(cat "$root/repos/myrepo.git/HEAD")" "$head_before"
+
+echo five >"$tmp/src/Sources/d.swift"
+src_commit appa fourth
+c4=$(git -C "$tmp/src" rev-parse HEAD)
+git -C "$tmp/src" bundle create "$tmp/inc4.bundle" refs/mac-env/appa "^$c3" 2>/dev/null
+ssync_d appa myrepo "$tmp/inc4.bundle"
+check "sync via SSH_ORIGINAL_COMMAND with the bundle on stdin" equals "$rc/$out" "0/SYNCED: $c4"
+check "sync via SSH_ORIGINAL_COMMAND updated the workdir" equals "$(cat "$root/work/appa/Sources/d.swift")" five
+ssync_d appa myrepo "$tmp/garbage.bundle"
+check "garbage via SSH_ORIGINAL_COMMAND exits 1" equals "$rc" 1
+
+# ---- run ----
+
+reset_mac
+mkwork runid
+run_d run runid
+check "run without a built .app exits 1" equals "$rc" 1
+check "run without a built .app says to build first" contains "$err" "build"
+check "run without a built .app called no tool" equals "$(wc -c <"$REC" | tr -d ' ')" 0
+mkdir -p "$root/derived/runid/Build/Products/Debug-iphonesimulator/MyApp.app" "$root/derived/runid/Build/Products/Debug-iphoneos/Device.app"
+echo plist >"$root/derived/runid/Build/Products/Debug-iphonesimulator/MyApp.app/Info.plist"
+run_d run runid
+app=$root/derived/runid/Build/Products/Debug-iphonesimulator/MyApp.app
+check "run exits 0" equals "$rc" 0
+udid=$(udid_of runid)
+check "run prints the BUNDLE_ID line" contains "$out" "BUNDLE_ID: com.example.MyApp"
+check "run extracts the bundle id with plutil" equals "$(rec_line plutil)" "plutil -extract CFBundleIdentifier raw $app/Info.plist"
+check "run boots the id's simulator" equals "$(rec_count "xcrun simctl boot $udid")" 1
+check "run waits for the boot to finish before install" equals "$(grep -n 'simctl bootstatus\|simctl install' "$REC" | sed 's/^[0-9]*://' | tr '\n' '|')" "xcrun simctl bootstatus $udid -b|xcrun simctl install $udid $app|"
+check "run installs the simulator .app" equals "$(rec_line 'simctl install')" "xcrun simctl install $udid $app"
+check "run launches the bundle id with no extra args" equals "$(rec_line 'simctl launch')" "xcrun simctl launch $udid com.example.MyApp"
+check "run never touches another simulator" equals "$(grep -F "$other_udid" "$REC" | head -n 1 || true)" ""
+: >"$REC"
+run_d run runid
+check "run does not boot an already booted simulator" equals "$(rec_count 'simctl boot ')" 0
+check "run still runs bootstatus on an already booted simulator" equals "$(rec_count 'simctl bootstatus')" 1
+: >"$REC"
+run_d run runid -- -AppleLanguages '(en)'
+check "a launch arg with parentheses is refused" equals "$rc" 2
+run_d run runid -- -AppleLanguages en_US -key=a/b.c+d:e -- x
+check "run with launch args (leading dash) exits 0" equals "$rc" 0
+check "launch args follow the bundle id, dashes included" equals "$(rec_line 'simctl launch')" "xcrun simctl launch $udid com.example.MyApp -AppleLanguages en_US -key=a/b.c+d:e -- x"
+: >"$REC"
+ssh_d run runid -- -AppleLanguages en
+check "run via SSH_ORIGINAL_COMMAND passes the dash arg" equals "$rc/$(rec_line 'simctl launch')" "0/xcrun simctl launch $udid com.example.MyApp -AppleLanguages en"
+run_d run runid -- ../x
+check "a launch arg with .. is refused" equals "$rc" 2
+run_d run runid -- 'a b'
+check "a launch arg with a space is refused" equals "$rc" 2
+ssh_d run runid -- 'a;b'
+check "a launch arg with a shell char via ssh is refused" equals "$rc" 2
+run_d run runid -- -x \$HOME
+check "a launch arg with a dollar sign is refused" equals "$rc" 2
+run_d run runid -- en_US
+check "run accepts an underscore in a launch arg" equals "$rc" 0
+run_d run runid -- =x
+check "a launch arg with a leading = is refused" equals "$rc" 2
+ssh_d run runid -- =x
+check "a launch arg with a leading = via ssh is refused" equals "$rc" 2
+run_d run runid -- -key=x
+check "an = inside a launch arg is accepted" equals "$rc" 0
+run_d test runid --only MyAppTests/LoginTests/test_login_fails
+check "a test identifier with an underscore is accepted" equals "$rc" 0
+check "the underscore test identifier reaches xcodebuild" contains "$(rec_line 'xcodebuild -')" "-only-testing:MyAppTests/LoginTests/test_login_fails"
+run_d status runid -x
+check "a dash arg is still refused outside the launch list" equals "$rc" 2
+run_d build -x
+check "other verbs keep the no-leading-dash rule" equals "$rc" 2
+
+# the scheme's .app wins over a UI test runner that sorts first
+reset_mac
+mkwork pick
+pdir=$root/derived/pick/Build/Products/Debug-iphonesimulator
+mkdir -p "$pdir/AAUITests-Runner.app" "$pdir/MyApp.app"
+run_d run pick
+check "run prefers <scheme>.app over a test runner" contains "$(rec_line 'simctl install')" "$pdir/MyApp.app"
+# without <scheme>.app: skip -Runner.app and *Tests* names
+reset_mac
+mkwork pick2 'workspace=MyApp.xcworkspace' 'scheme=Other'
+pdir=$root/derived/pick2/Build/Products/Debug-iphonesimulator
+mkdir -p "$pdir/AAUITests-Runner.app" "$pdir/BTests.app" "$pdir/Real.app"
+run_d run pick2
+check "run without <scheme>.app skips runners and test bundles" contains "$(rec_line 'simctl install')" "$pdir/Real.app"
+rm -rf "$pdir/Real.app"
+: >"$REC"
+run_d run pick2
+check "run with only runner and test apps exits 1" equals "$rc" 1
+check "run with only runner and test apps installs nothing" equals "$(rec_count 'simctl install')" 0
+
+# an existing device named mac-env-ID is reused when the udid file is gone; a lookalike name is not
+reset_mac
+mkwork reuse
+printf 'mac-env-reuse-2|AAAA0000-0000-0000-0000-000000000002|Shutdown\nmac-env-reuse|AAAA0000-0000-0000-0000-000000000001|Shutdown\n' >>"$SIM_DIR/devices"
+run_d build reuse
+check "build reuses the existing mac-env-ID device" equals "$rc/$(cat "$root/state/reuse.udid")/$(rec_count 'simctl create')" "0/AAAA0000-0000-0000-0000-000000000001/0"
+# a create that prints something that is not a udid: the raw output is shown and no udid file is left
+reset_mac
+mkwork badc
+CREATE_BAD=1 run_d build badc
+check "an unusable create output dies, shows the raw output and leaves no udid file" equals "$rc/$(contains "$err" 'unexpected value: not a udid' && echo y)/$(test -e "$root/state/badc.udid" || echo none)" 1/y/none
+
+# ---- screenshot ----
+
+reset_mac
+mkwork shotid
+run_d screenshot shotid
+check "screenshot with no simulator exits 1" equals "$rc" 1
+check "screenshot with no simulator says to boot or build first" contains "$err" "sim boot"
+check "screenshot with no simulator called no simctl io" equals "$(rec_count 'simctl io')" 0
+run_d sim shotid boot
+udid=$(udid_of shotid)
+: >"$REC"
+run_d screenshot shotid
+check "screenshot exits 0" equals "$rc" 0
+shot=$(printf '%s\n' "$out" | sed -n 's/^SHOT: //p')
+check "screenshot prints SHOT: under results/ID/shots" contains "$shot" "$root/results/shotid/shots/"
+check "the default name is a STAMP" equals "$(basename "$shot" .png | grep -cE '^[0-9]{8}T[0-9]{6}Z-[0-9]+$')" 1
+check "screenshot records the simctl io argv" equals "$(rec_line 'simctl io')" "xcrun simctl io $udid screenshot $shot"
+check "the png exists" test -f "$shot"
+run_d screenshot shotid --name login.v2
+check "--name names the file" equals "$out" "SHOT: $root/results/shotid/shots/login.v2.png"
+check "--name png exists" test -f "$root/results/shotid/shots/login.v2.png"
+ssh_d screenshot shotid --name viassh
+check "screenshot via SSH_ORIGINAL_COMMAND" equals "$rc/$out" "0/SHOT: $root/results/shotid/shots/viassh.png"
+run_to_file "$tmp/shot.tar" fetch shotid shot viassh
+check "a taken screenshot can be fetched" equals "$rc" 0
+rm -f "$root/state/shotid.udid"
+: >"$REC"
+run_d screenshot shotid
+check "screenshot after the udid file is gone exits 1" equals "$rc" 1
+for n in '.hidden' '-x' 'a..b' 'a b' 'a/b' "$(printf 'n%.0s' $(seq 1 61))"; do
+  run_d screenshot shotid --name "$n"
+  check "screenshot name '$n' is refused" equals "$rc" 2
+done
+check "refused screenshots never reached simctl" equals "$(rec_count 'simctl io')" 0
+
+# ---- client: bin/mac-env against a stub ssh that scripts the answers ----
+# A subshell with its own HOME, PATH and temp dir, so the sandbox below cannot leak into the sections around it. Its
+# totals are handed back through a file.
+
+(
+  set +e
+  CLIENT=$here/../bin/mac-env
+  W=$tmp/client
+  DECOY_PID=''
+  mkdir -p "$W"
+  client_cleanup() {
+    local p
+    for p in "$(cat "$W/stub/tunnel.stubpid" 2>/dev/null || true)" "$DECOY_PID"; do
+      [ -z "$p" ] || kill "$p" 2>/dev/null || true
+    done
+  }
+  trap client_cleanup EXIT
+
+  ok() { passes=$((passes + 1)); }
+  bad() { fails=$((fails + 1)); echo "FAIL client: $*"; }
+  assert_eq() { if [ "$2" = "$3" ]; then ok; else bad "$1: expected [$2] got [$3]"; fi; }
+  assert_contains() { if contains "$3" "$2"; then ok; else bad "$1: [$3] lacks [$2]"; fi; }
+  assert_not_contains() { if lacks "$3" "$2"; then ok; else bad "$1: [$3] holds [$2]"; fi; }
+  assert_file() { if [ -e "$2" ]; then ok; else bad "$1: missing $2"; fi; }
+  assert_ok() { local d=$1; shift; if "$@" >/dev/null 2>&1; then ok; else bad "$d"; fi; }
+  assert_fails() { local d=$1; shift; if "$@" >/dev/null 2>&1; then bad "$d"; else ok; fi; }
+  before_checks=$((passes + fails))
+
+# ---- sandbox: fake HOME, no user git config, stub ssh first on PATH ----
+export HOME=$W/home XDG_RUNTIME_DIR=$W/run XDG_CACHE_HOME=$W/cache
+cd "$W" || exit 1
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$W/bin" "$W/stub" "$W/work"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+unset MAC_ENV_HOST_FALLBACK MAC_ENV_KEY MAC_ENV_TUNNEL_PORTS MAC_ENV_OUT REMOTE_SESSION_HOST REMOTE_SESSION_HOST_FALLBACK
+export MAC_ENV_HOST=u@mac
+export STUB_DIR=$W/stub
+
+cat >"$W/bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+d=$STUB_DIR
+n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" >"$d/n"
+printf '%s\n' "$*" >>"$d/calls"
+for a in "$@"; do
+  if [ "$a" = -N ]; then
+    echo $$ >"$d/tunnel.stubpid"
+    while :; do sleep 0.2; done
+  fi
+done
+args=("$@")
+cmd=${args[$# - 1]}
+host=${args[$# - 2]}
+cat >"$d/stdin.$n"
+if [ -n "${STUB_DOWN_HOST:-}" ] && [ "$host" = "$STUB_DOWN_HOST" ]; then
+  echo "${STUB_DOWN_MSG:-ssh: connect to host x port 22: Connection timed out}" >&2
+  exit 255
+fi
+verb=''
+case $cmd in
+  true) verb=probe ;;
+  'umask 077 && mkdir -p ~/.mac-env'*) verb=install ;;
+  .mac-env/dispatch.sh*) set -- $cmd; verb=$2 ;;
+esac
+[ -z "$verb" ] || [ ! -f "$d/out.$verb" ] || cat "$d/out.$verb"
+if [ "$verb" = fetch ]; then
+  set -- $cmd
+  [ ! -f "$d/tar.$4" ] || cat "$d/tar.$4"
+fi
+rc=0
+rcf=$d/rc.$verb
+if [ -n "$verb" ] && [ -f "$rcf" ]; then
+  rc=$(head -n 1 "$rcf")
+  if [ "$(wc -l <"$rcf")" -gt 1 ]; then tail -n +2 "$rcf" >"$rcf.t"; mv "$rcf.t" "$rcf"; fi
+fi
+exit "$rc"
+STUB
+chmod +x "$W/bin/ssh"
+export PATH=$W/bin:$PATH
+
+reset_stub() { rm -rf "$W/stub"; mkdir -p "$W/stub"; }
+calls_count() { if [ -f "$W/stub/calls" ]; then wc -l <"$W/stub/calls" | tr -d " "; else echo 0; fi; }
+call_line() { sed -n "${1}p" "$W/stub/calls"; }
+last_call() { tail -n 1 "$W/stub/calls"; }
+
+OUT='' ERR='' RC=0
+run_client() {
+  OUT=$("$CLIENT" "$@" 2>"$W/err" </dev/null)
+  RC=$?
+  ERR=$(cat "$W/err")
+}
+
+refuse() {
+  local desc=$1 before
+  shift
+  before=$(calls_count)
+  run_client "$@"
+  assert_eq "$desc: exit 2" 2 "$RC"
+  assert_eq "$desc: no ssh call" "$before" "$(calls_count)"
+}
+
+# ---- help ----
+run_client --help
+assert_eq "help exit" 0 "$RC"
+for v in sync build test sim run screenshot status clean install tunnel; do assert_contains "help lists $v" "$v" "$OUT"; done
+
+# ---- validation and injection: nothing reaches ssh ----
+reset_stub
+long61=$(printf 'a%.0s' $(seq 1 61))
+for v in 'a;b' 'a b' '$(id)' '`id`' '-x' 'a..b' 'A' 'a_b' '' "$long61"; do
+  refuse "--id [$v]" --id "$v" status
+done
+for v in 'T;x' 'T x' 'T$(id)' 'T`id`' '..' '-x' 'a/../b' '' 'a|b'; do
+  refuse "--only [$v]" --id my-id test --only "$v"
+done
+for v in 'a;b' 'a b' '$(id)' 'x`id`' '.hid' 'a..b' '-x' '/x' 'a/b' "$long61"; do
+  refuse "--name [$v]" --id my-id screenshot --name "$v"
+done
+for v in 'a;b' '$(id)' 'a b' '' 'x`id`' 'a|b' 'a..b' '-x;y' '-x y' '-$(id)'; do
+  refuse "launch arg [$v]" --id my-id run -- "$v"
+done
+refuse "sim action injection" --id my-id sim 'boot;id'
+refuse "sim unknown action" --id my-id sim halt
+refuse "sim no action" --id my-id sim
+refuse "tunnel unknown action" tunnel sideways
+refuse "unknown verb" --id my-id frob
+refuse "no verb" --id my-id
+refuse "extra arg to status" --id my-id status extra
+refuse "--only on build" --id my-id build --only X
+refuse "--id without value" --id
+refuse "run without --" --id my-id run foo
+refuse "unknown option on build" --id my-id build --bogus
+refuse "no git repo and no --id" status
+for h in 'a;b@h' 'u@h h' '-o@h' 'nohost' 'u@h$(id)' 'u@' '@h' 'u@h`id`'; do
+  export MAC_ENV_HOST=$h
+  refuse "host [$h]" --id my-id status
+done
+export MAC_ENV_HOST=u@mac
+for h in 'x;y@h' 'u@h h' 'nohost'; do
+  export MAC_ENV_HOST_FALLBACK=$h
+  refuse "fallback host [$h]" --id my-id status
+done
+unset MAC_ENV_HOST_FALLBACK
+export MAC_ENV_HOST=''
+refuse "no host configured" --id my-id status
+export MAC_ENV_HOST=u@mac
+for p in '70;01' '0' '99999' 'a' '-1'; do
+  export MAC_ENV_TUNNEL_PORTS=$p
+  refuse "port [$p]" --id my-id status
+done
+unset MAC_ENV_TUNNEL_PORTS
+export MAC_ENV_KEY=/nonexistent/key
+refuse "missing key file" --id my-id status
+export MAC_ENV_KEY=-x
+refuse "key leading dash" --id my-id status
+unset MAC_ENV_KEY
+
+# ---- ssh argv with and without MAC_ENV_KEY ----
+reset_stub
+run_client --id my-app-main status
+assert_eq "status exit" 0 "$RC"
+assert_eq "argv without key" "-o BatchMode=yes u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+printf '' >"$W/key"
+printf 'ssh-ed25519 AAAATESTKEY comment\n' >"$W/key.pub"
+export MAC_ENV_KEY=$W/key
+run_client --id my-app-main status
+assert_eq "argv with key" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+run_client --id my-app-main sim reset
+assert_eq "sim argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh sim my-app-main reset" "$(last_call)"
+run_client --id my-app-main run -- flag=1 x:y
+assert_eq "run argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh run my-app-main -- flag=1 x:y" "$(last_call)"
+run_client --id my-app-main run -- -AppleLanguages en -x=1 --
+assert_eq "run with dash launch args exit" 0 "$RC"
+assert_eq "dash launch args argv" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh run my-app-main -- -AppleLanguages en -x=1 --" "$(last_call)"
+unset MAC_ENV_KEY
+
+# ---- remote exit code is passed through ----
+reset_stub
+echo 4 >"$W/stub/rc.clean"
+run_client --id my-app-main clean
+assert_eq "clean passes exit 4" 4 "$RC"
+
+# ---- host fallback ----
+reset_stub
+export MAC_ENV_HOST_FALLBACK=u@fallback
+STUB_DOWN_HOST=u@mac run_client --id my-app-main status
+assert_eq "fallback exit" 0 "$RC"
+assert_eq "fallback: primary probed" "-o BatchMode=yes -o ConnectTimeout=4 u@mac true" "$(call_line 1)"
+assert_eq "fallback: fallback probed" "-o BatchMode=yes -o ConnectTimeout=4 u@fallback true" "$(call_line 2)"
+assert_eq "fallback: real call on fallback" "-o BatchMode=yes u@fallback .mac-env/dispatch.sh status my-app-main" "$(call_line 3)"
+assert_contains "fallback notice" "fallback" "$ERR"
+
+reset_stub
+STUB_DOWN_HOST=u@mac STUB_DOWN_MSG='ssh: Permission denied (publickey).' run_client --id my-app-main status
+assert_eq "auth failure does not fall back" 1 "$RC"
+assert_eq "auth failure: one probe only" 1 "$(calls_count)"
+
+reset_stub
+run_client --id my-app-main status
+assert_eq "reachable primary: probe then call" 2 "$(calls_count)"
+assert_eq "reachable primary used" "-o BatchMode=yes u@mac .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+
+reset_stub
+echo 2 >"$W/stub/rc.probe"
+run_client --id my-app-main status
+assert_contains "probe exit 2 still means reachable" "u@mac .mac-env/dispatch.sh status" "$(last_call)"
+unset MAC_ENV_HOST_FALLBACK
+
+reset_stub
+unset MAC_ENV_HOST
+export REMOTE_SESSION_HOST=r@remote-session REMOTE_SESSION_HOST_FALLBACK=r@rs-fallback
+STUB_DOWN_HOST=r@remote-session run_client --id my-app-main status
+assert_eq "REMOTE_SESSION_HOST default: fallback used" "-o BatchMode=yes r@rs-fallback .mac-env/dispatch.sh status my-app-main" "$(last_call)"
+unset REMOTE_SESSION_HOST REMOTE_SESSION_HOST_FALLBACK
+export MAC_ENV_HOST=u@mac
+
+# ---- id derivation ----
+export GIT_AUTHOR_NAME=t
+mkrepo() {
+  rm -rf "$1"
+  mkdir -p "$1"
+  git -C "$1" init -q -b main
+  printf 'one\n' >"$1/a.txt"
+  git -C "$1" add a.txt
+  git -C "$1" commit -q -m init
+}
+mkrepo "$W/work/My_App.Repo"
+git -C "$W/work/My_App.Repo" checkout -q -b feature/Cool-Thing
+reset_stub
+(cd "$W/work/My_App.Repo" && "$CLIENT" status </dev/null >/dev/null 2>&1)
+assert_contains "id from repo dir and branch" ".mac-env/dispatch.sh status my-app-repo-feature-cool-thing" "$(last_call)"
+git -C "$W/work/My_App.Repo" checkout -q --detach
+(cd "$W/work/My_App.Repo" && "$CLIENT" status </dev/null >/dev/null 2>&1)
+assert_contains "detached id" ".mac-env/dispatch.sh status my-app-repo-detached" "$(last_call)"
+git -C "$W/work/My_App.Repo" checkout -q feature/Cool-Thing
+(cd "$W/work/My_App.Repo" && "$CLIENT" --id explicit-id status </dev/null >/dev/null 2>&1)
+assert_contains "--id overrides" "status explicit-id" "$(last_call)"
+mkdir -p "$W/work/My_App.Repo/sub/dir"
+(cd "$W/work/My_App.Repo/sub/dir" && "$CLIENT" status </dev/null >/dev/null 2>&1)
+assert_contains "id from a subdirectory" "status my-app-repo-feature-cool-thing" "$(last_call)"
+
+longname=$(printf 'abcdefghi-%.0s' 1 2 3 4 5 6 7)
+mkrepo "$W/work/$longname"
+reset_stub
+(cd "$W/work/$longname" && "$CLIENT" status </dev/null >/dev/null 2>&1)
+longid=$(last_call | awk '{print $NF}')
+[ "${#longid}" -le 60 ] && ok || bad "long id is at most 60 chars: [$longid]"
+case $longid in *-) bad "long id has a trailing dash: [$longid]" ;; *) ok ;; esac
+
+# worktree shares REPO, has its own id
+git -C "$W/work/My_App.Repo" worktree add -q "$W/work/wt-dir" -b other
+reset_stub
+(cd "$W/work/wt-dir" && "$CLIENT" sync </dev/null >/dev/null 2>&1)
+assert_eq "worktree sync argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh sync wt-dir-other my-app-repo" "$(last_call)"
+reset_stub
+git -C "$W/work/My_App.Repo" checkout -q feature/Cool-Thing
+(cd "$W/work/My_App.Repo" && "$CLIENT" sync </dev/null >/dev/null 2>&1)
+assert_eq "main tree sync argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh sync my-app-repo-feature-cool-thing my-app-repo" "$(last_call)"
+
+# ---- install ----
+mkdir -p "$W/tree/bin" "$W/tree/mac-env"
+cp "$CLIENT" "$W/tree/bin/mac-env"
+chmod +x "$W/tree/bin/mac-env"
+printf '#!/usr/bin/env bash\necho dispatcher\n' >"$W/tree/mac-env/dispatch.sh"
+reset_stub
+echo 'MAC_ENV_HOME=/Users/tester' >"$W/stub/out.install"
+OUT=$("$W/tree/bin/mac-env" install 2>"$W/err" </dev/null); RC=$?
+assert_eq "install without key exit" 0 "$RC"
+prefix="-o BatchMode=yes u@mac umask 077 && mkdir -p ~/.mac-env && cat > ~/.mac-env/dispatch.sh.tmp && chmod 700 ~/.mac-env/dispatch.sh.tmp && mv ~/.mac-env/dispatch.sh.tmp ~/.mac-env/dispatch.sh &&"
+assert_eq "install without key argv prefix" "$prefix" "$(last_call | cut -c1-"${#prefix}")"
+assert_eq "install sends the dispatcher on stdin" "$(cat "$W/tree/mac-env/dispatch.sh")" "$(cat "$W/stub/stdin.1")"
+assert_contains "install without key: message" "no restricted key" "$OUT"
+assert_not_contains "install without key: no authorized_keys line" "permitlisten" "$OUT"
+
+reset_stub
+echo 'MAC_ENV_HOME=/Users/tester' >"$W/stub/out.install"
+OUT=$(MAC_ENV_KEY=$W/key MAC_ENV_TUNNEL_PORTS='7001 7002' "$W/tree/bin/mac-env" install 2>"$W/err" </dev/null); RC=$?
+assert_eq "install with key exit" 0 "$RC"
+assert_not_contains "install never uses the key" "-i" "$(call_line 1 | cut -d' ' -f1)"
+assert_not_contains "install never uses IdentitiesOnly" "IdentitiesOnly" "$(call_line 1)"
+assert_eq "install makes one ssh call" 1 "$(calls_count)"
+assert_contains "authorized_keys line" 'restrict,port-forwarding,permitlisten="127.0.0.1:7001",permitlisten="127.0.0.1:7002",permitopen="127.0.0.1:1",command="/Users/tester/.mac-env/dispatch.sh" ssh-ed25519 AAAATESTKEY comment' "$OUT"
+assert_not_contains "no literal \$HOME in the line" '$HOME' "$OUT"
+
+reset_stub
+OUT=$(MAC_ENV_KEY=$W/key "$W/tree/bin/mac-env" install 2>"$W/err" </dev/null); RC=$?
+assert_eq "install: a Mac that reports no HOME fails with a key" 1 "$RC"
+
+# ---- sync ----
+mkrepo "$W/work/proj"
+P=$W/work/proj
+printf 'two\n' >"$P/b.txt"
+printf 'build/\n' >"$P/.gitignore"
+git -C "$P" add b.txt .gitignore
+git -C "$P" commit -q -m two
+mkdir -p "$P/build"
+echo x >"$P/build/out.o"
+echo changed >>"$P/a.txt"
+echo staged >"$P/c.txt"
+git -C "$P" add c.txt
+echo new >"$P/d.txt"
+reset_stub
+echo 'SYNCED: abc123' >"$W/stub/out.sync"
+snapshot_user_state() {
+  git -C "$P" rev-parse HEAD
+  git -C "$P" branch -a
+  git -C "$P" ls-files -s
+  git -C "$P" status --porcelain
+  git -C "$P" for-each-ref --format='%(refname)' | grep -v '^refs/mac-env/' || true
+}
+before=$(snapshot_user_state)
+REF=refs/mac-env/proj-main
+
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "first sync exit" 0 "$RC"
+assert_contains "first sync prints the remote line" "SYNCED: abc123" "$(cat "$W/out")"
+assert_eq "first sync argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh sync proj-main proj" "$(last_call)"
+c1=$(git -C "$P" rev-parse -q --verify "$REF^{commit}" || true)
+[ -n "$c1" ] && ok || bad "ref $REF exists after a successful sync"
+assert_eq "first snapshot has no parent" 1 "$(git -C "$P" rev-list --parents -n 1 "$c1" | wc -w | tr -d ' ')"
+files=$(git -C "$P" ls-tree -r --name-only "$c1" | tr '\n' ' ')
+assert_eq "snapshot holds tracked, staged, unstaged, untracked; not ignored" ".gitignore a.txt b.txt c.txt d.txt " "$files"
+assert_eq "snapshot holds the unstaged edit" "$(printf 'one\nchanged')" "$(git -C "$P" show "$c1:a.txt")"
+assert_eq "snapshot author" "mac-env <mac-env@localhost>" "$(git -C "$P" log -1 --format='%an <%ae>' "$c1")"
+assert_eq "user state untouched after sync 1" "$before" "$(snapshot_user_state)"
+mkdir -p "$W/bare1"
+git init -q --bare "$W/bare1"
+assert_ok "first bundle verifies in a fresh bare repo" git -C "$W/bare1" bundle verify "$W/stub/stdin.1"
+assert_eq "first bundle has no prerequisite" 0 "$(head -c 400 "$W/stub/stdin.1" | grep -a -c '^-[0-9a-f]\{40\}')"
+git -C "$W/bare1" fetch -q "$W/stub/stdin.1" "+$REF:$REF"
+
+rm "$P/b.txt"
+echo more >"$P/e.txt"
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "second sync exit" 0 "$RC"
+c2=$(git -C "$P" rev-parse "$REF")
+assert_eq "second snapshot parent is the first" "$c1" "$(git -C "$P" rev-parse "$c2^")"
+assert_eq "deletion mirrored in the snapshot" ".gitignore a.txt c.txt d.txt e.txt " "$(git -C "$P" ls-tree -r --name-only "$c2" | tr '\n' ' ')"
+assert_eq "second bundle has a prerequisite" 1 "$(head -c 400 "$W/stub/stdin.2" | grep -a -c '^-[0-9a-f]\{40\}')"
+git init -q --bare "$W/bare2"
+assert_fails "incremental bundle needs its prerequisite" git -C "$W/bare2" bundle verify "$W/stub/stdin.2"
+assert_ok "incremental bundle verifies where the first snapshot is" git -C "$W/bare1" bundle verify "$W/stub/stdin.2"
+assert_eq "user state untouched after sync 2" "$(snapshot_user_state | sed -n '1,2p')" "$(echo "$before" | sed -n '1,2p')"
+
+# no change: a new commit on the same tree, sent incrementally (the bundle never grows with the history)
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "no-change sync exit" 0 "$RC"
+c2n=$(git -C "$P" rev-parse "$REF")
+[ "$c2n" != "$c2" ] && ok || bad "no-change sync makes a new commit"
+assert_eq "no-change snapshot keeps the tree" "$(git -C "$P" rev-parse "$c2^{tree}")" "$(git -C "$P" rev-parse "$c2n^{tree}")"
+assert_eq "no-change snapshot parent is the last snapshot" "$c2" "$(git -C "$P" rev-parse "$c2n^")"
+assert_eq "no-change bundle has a prerequisite" 1 "$(head -c 400 "$W/stub/stdin.3" | grep -a -c '^-[0-9a-f]\{40\}')"
+assert_eq "no-change bundle lists one head" 1 "$(git -C "$P" bundle list-heads "$W/stub/stdin.3" | wc -l | tr -d ' ')"
+git -C "$W/bare1" fetch -q "$W/stub/stdin.2" "+$REF:$REF"
+assert_ok "no-change bundle verifies where the last snapshot is" git -C "$W/bare1" bundle verify "$W/stub/stdin.3"
+git -C "$W/bare1" fetch -q "$W/stub/stdin.3" "+$REF:$REF"
+assert_eq "no-change bundle adds exactly one commit" 1 "$(git -C "$W/bare1" rev-list --count "$REF" "^$c2")"
+
+# failure: the ref does not move
+echo edit1 >>"$P/e.txt"
+echo 1 >"$W/stub/rc.sync"
+n0=$(calls_count)
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "failed sync exit" 1 "$RC"
+assert_eq "failed sync keeps the ref" "$c2n" "$(git -C "$P" rev-parse "$REF")"
+assert_eq "failed sync: one call" $((n0 + 1)) "$(calls_count)"
+rm "$W/stub/rc.sync"
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "sync after the failure exit" 0 "$RC"
+c3=$(git -C "$P" rev-parse "$REF")
+[ "$c3" != "$c2" ] && ok || bad "ref moved after the successful retry"
+assert_eq "parent is the last successful snapshot" "$c2n" "$(git -C "$P" rev-parse "$c3^")"
+
+# exit 3: full bundle on the retry
+echo edit2 >>"$P/e.txt"
+printf '3\n0\n' >"$W/stub/rc.sync"
+n0=$(calls_count)
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "exit-3 retry exit" 0 "$RC"
+assert_eq "exit-3 retry makes two sync calls" $((n0 + 2)) "$(calls_count)"
+assert_eq "first attempt is incremental" 1 "$(head -c 400 "$W/stub/stdin.$((n0 + 1))" | grep -a -c '^-[0-9a-f]\{40\}')"
+assert_eq "retry bundle is full" 0 "$(head -c 400 "$W/stub/stdin.$((n0 + 2))" | grep -a -c '^-[0-9a-f]\{40\}')"
+git init -q --bare "$W/bare4"
+assert_ok "retry bundle verifies in a fresh bare repo" git -C "$W/bare4" bundle verify "$W/stub/stdin.$((n0 + 2))"
+c4=$(git -C "$P" rev-parse "$REF")
+[ "$c4" != "$c3" ] && ok || bad "ref moved after the exit-3 retry"
+git init -q --bare "$W/bare5"
+git -C "$W/bare5" fetch -q "$W/stub/stdin.$((n0 + 2))" "+$REF:$REF"
+assert_eq "retry bundle holds exactly one commit" 1 "$(git -C "$W/bare5" rev-list --count "$REF")"
+assert_eq "retry snapshot is parentless" 1 "$(git -C "$P" rev-list --parents -n 1 "$c4" | wc -w | tr -d ' ')"
+assert_eq "the ref holds the retried snapshot" "$(git -C "$W/bare5" rev-parse "$REF")" "$c4"
+rm "$W/stub/rc.sync"
+n0=$(calls_count)
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "sync after the exit-3 retry exit" 0 "$RC"
+assert_eq "sync after the exit-3 retry makes one call" $((n0 + 1)) "$(calls_count)"
+assert_eq "sync after the exit-3 retry has exactly one prerequisite" 1 "$(head -c 400 "$W/stub/stdin.$((n0 + 1))" | grep -a -c '^-[0-9a-f]\{40\}')"
+
+# history cap (lowered through MAC_ENV_HISTORY_MAX): at the cap the chain restarts with a full parentless snapshot
+n0=$(calls_count)
+count=$(git -C "$P" rev-list --count "$REF")
+export MAC_ENV_HISTORY_MAX=$((count + 1))
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "below the cap the sync is incremental" "0/1/$((count + 1))" "$RC/$(head -c 400 "$W/stub/stdin.$((n0 + 1))" | grep -a -c '^-[0-9a-f]\{40\}')/$(git -C "$P" rev-list --count "$REF")"
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "at the cap the sync exit" 0 "$RC"
+assert_eq "at the cap the bundle is full" 0 "$(head -c 400 "$W/stub/stdin.$((n0 + 2))" | grep -a -c '^-[0-9a-f]\{40\}')"
+assert_eq "at the cap the snapshot is parentless and the chain is reset" "1/1" "$(git -C "$P" rev-list --parents -n 1 "$REF" | wc -w | tr -d ' ')/$(git -C "$P" rev-list --count "$REF")"
+git init -q --bare "$W/bare6"
+git -C "$W/bare6" fetch -q "$W/stub/stdin.$((n0 + 2))" "+$REF:$REF"
+assert_eq "the capped bundle holds one commit" 1 "$(git -C "$W/bare6" rev-list --count "$REF")"
+assert_eq "the capped bundle holds one tree" 1 "$(git -C "$W/bare6" rev-list --objects "$REF" | awk '{print $1}' | while read -r o; do git -C "$W/bare6" cat-file -t "$o"; done | grep -c '^tree$')"
+n0=$(calls_count)
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "the sync after a capped reset exit" 0 "$RC"
+assert_eq "the sync after a capped reset has exactly one prerequisite" 1 "$(head -c 400 "$W/stub/stdin.$((n0 + 1))" | grep -a -c '^-[0-9a-f]\{40\}')"
+assert_eq "the chain grows again after the reset" 2 "$(git -C "$P" rev-list --count "$REF")"
+old_ref=$(git -C "$P" rev-parse "$REF")
+echo 1 >"$W/stub/rc.sync"
+(cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+assert_eq "a failed capped sync passes the stub exit" 1 "$RC"
+assert_eq "a failed capped sync leaves the ref on the old chain" "$old_ref/2" "$(git -C "$P" rev-parse "$REF")/$(git -C "$P" rev-list --count "$REF")"
+rm "$W/stub/rc.sync"
+for bad in abc 0 -3 007 1.5 ''; do
+  export MAC_ENV_HISTORY_MAX=$bad
+  n0=$(calls_count)
+  (cd "$P" && "$CLIENT" sync </dev/null >"$W/out" 2>"$W/err"); RC=$?
+  assert_eq "MAC_ENV_HISTORY_MAX='$bad' is ignored (incremental, no error)" "0/1/" "$RC/$(head -c 400 "$W/stub/stdin.$((n0 + 1))" | grep -a -c '^-[0-9a-f]\{40\}')/$(cat "$W/err")"
+done
+unset MAC_ENV_HISTORY_MAX
+assert_eq "HEAD untouched at the end" "$(echo "$before" | sed -n '1p')" "$(git -C "$P" rev-parse HEAD)"
+assert_eq "no branch added" "" "$(git -C "$P" branch --list | grep -v main || true)"
+
+# ---- pull after build / test / screenshot ----
+mk_tar() { # dest relpath content-file-or-dir-name
+  local src=$W/tarsrc
+  rm -rf "$src"
+  mkdir -p "$src/$(dirname "$2")"
+  if [ "$3" = dir ]; then
+    mkdir -p "$src/$2/Info"
+    echo x >"$src/$2/Info/data"
+  else
+    echo "$3" >"$src/$2"
+  fi
+  tar -cf "$1" -C "$src" "$2"
+}
+STAMP=20260101T000000Z-123
+export MAC_ENV_OUT=$W/out-dir
+reset_stub
+mk_tar "$W/stub/tar.log" "$STAMP.log" "full log"
+mk_tar "$W/stub/tar.summary" "$STAMP.summary" "summary text"
+mk_tar "$W/stub/tar.xcresult" "$STAMP.xcresult" dir
+printf 'error: boom\nSTAMP: %s\nLOG: /Users/tester/.mac-env/results/my-id/%s.log\nRESULT: PASS\n' "$STAMP" "$STAMP" >"$W/stub/out.build"
+run_client --id my-id build
+assert_eq "build exit" 0 "$RC"
+assert_contains "build prints the remote output" "RESULT: PASS" "$OUT"
+assert_contains "LOCAL log line" "LOCAL: $W/out-dir/my-id/$STAMP/$STAMP.log" "$OUT"
+assert_contains "LOCAL summary line" "LOCAL: $W/out-dir/my-id/$STAMP/$STAMP.summary" "$OUT"
+assert_not_contains "no xcresult without the flag" "xcresult" "$OUT"
+assert_eq "log pulled" "full log" "$(cat "$W/out-dir/my-id/$STAMP/$STAMP.log")"
+assert_eq "summary pulled" "summary text" "$(cat "$W/stub/tarsrc/$STAMP.summary" 2>/dev/null || cat "$W/out-dir/my-id/$STAMP/$STAMP.summary")"
+assert_eq "build: 1 build + 2 fetch calls" 3 "$(calls_count)"
+assert_eq "build argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh build my-id" "$(call_line 1)"
+assert_eq "fetch log argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh fetch my-id log $STAMP" "$(call_line 2)"
+assert_eq "fetch summary argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh fetch my-id summary $STAMP" "$(call_line 3)"
+
+reset_stub
+mk_tar "$W/stub/tar.log" "$STAMP.log" "full log"
+mk_tar "$W/stub/tar.summary" "$STAMP.summary" "summary text"
+mk_tar "$W/stub/tar.xcresult" "$STAMP.xcresult" dir
+printf 'Test Case failed\nSTAMP: %s\nRESULT: FAIL\n' "$STAMP" >"$W/stub/out.test"
+echo 1 >"$W/stub/rc.test"
+rm -rf "$W/out-dir"
+run_client --id my-id test --only 'MyAppTests/FooTests/testBar' --only Other --xcresult
+assert_eq "failing test exit is the remote one" 1 "$RC"
+assert_eq "test argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh test my-id --only MyAppTests/FooTests/testBar --only Other" "$(call_line 1)"
+assert_contains "failure still pulls the log" "LOCAL: $W/out-dir/my-id/$STAMP/$STAMP.log" "$OUT"
+assert_contains "xcresult pulled with --xcresult" "LOCAL: $W/out-dir/my-id/$STAMP/$STAMP.xcresult" "$OUT"
+assert_file "xcresult content" "$W/out-dir/my-id/$STAMP/$STAMP.xcresult/Info/data"
+assert_eq "test: 1 test + 3 fetch calls" 4 "$(calls_count)"
+
+reset_stub
+printf 'locked by pid 9\n' >"$W/stub/out.build"
+echo 4 >"$W/stub/rc.build"
+run_client --id my-id build
+assert_eq "locked build exit" 4 "$RC"
+assert_eq "locked build pulls nothing" 1 "$(calls_count)"
+
+reset_stub
+printf 'STAMP: not-a-stamp/../x\nRESULT: PASS\n' >"$W/stub/out.build"
+run_client --id my-id build
+assert_eq "malformed STAMP is not fetched" 1 "$(calls_count)"
+
+reset_stub
+mk_tar "$W/stub/tar.shot" "shots/home.png" "pngdata"
+printf 'SHOT: /Users/tester/.mac-env/results/my-id/shots/home.png\n' >"$W/stub/out.screenshot"
+run_client --id my-id screenshot --name home
+assert_eq "screenshot exit" 0 "$RC"
+assert_eq "screenshot argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh screenshot my-id --name home" "$(call_line 1)"
+assert_eq "screenshot fetch argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh fetch my-id shot home" "$(call_line 2)"
+localpng=$(printf '%s\n' "$OUT" | sed -n 's/^LOCAL: //p' | head -n 1)
+assert_eq "screenshot LOCAL file content" "pngdata" "$(cat "$localpng" 2>/dev/null)"
+assert_contains "screenshot lands under the id dir" "$W/out-dir/my-id/" "$localpng"
+reset_stub
+run_client --id my-id screenshot
+assert_eq "screenshot without name argv" "-o BatchMode=yes u@mac .mac-env/dispatch.sh screenshot my-id" "$(call_line 1)"
+unset MAC_ENV_OUT
+
+# ---- tunnel ----
+export MAC_ENV_TUNNEL_PORTS='7001 7002'
+reset_stub
+tdir=$XDG_RUNTIME_DIR/mac-env-$(id -u)
+run_client tunnel status
+assert_eq "tunnel status when down" 1 "$RC"
+run_client tunnel down
+assert_eq "tunnel down when not up is ok" 0 "$RC"
+
+run_client tunnel up
+assert_eq "tunnel up exit" 0 "$RC"
+assert_eq "port-free 7001 first" "-o BatchMode=yes u@mac .mac-env/dispatch.sh port-free 7001" "$(call_line 1)"
+assert_eq "port-free 7002 second" "-o BatchMode=yes u@mac .mac-env/dispatch.sh port-free 7002" "$(call_line 2)"
+assert_eq "tunnel ssh argv" "-N -o ExitOnForwardFailure=yes -o BatchMode=yes -R 127.0.0.1:7001:127.0.0.1:7001 -R 127.0.0.1:7002:127.0.0.1:7002 u@mac" "$(call_line 3)"
+assert_file "pid file" "$tdir/tunnel.pid"
+mode=$(stat -c %a "$tdir" 2>/dev/null || stat -f %Lp "$tdir")
+assert_eq "tunnel dir mode" 700 "$mode"
+pid=$(cut -d' ' -f1 "$tdir/tunnel.pid")
+assert_ok "tunnel process is alive" kill -0 "$pid"
+assert_eq "pid file names the ssh stub" "$pid" "$(cat "$W/stub/tunnel.stubpid")"
+assert_eq "the tunnel leads its own process group" "$pid" "$(ps -o pgid= -p "$pid" | tr -d ' ')"
+
+run_client tunnel status
+assert_eq "tunnel status when up" 0 "$RC"
+assert_contains "status names the pid" "$pid" "$OUT"
+n0=$(calls_count)
+run_client tunnel up
+assert_eq "second tunnel up exit" 0 "$RC"
+assert_contains "second tunnel up says so" "already up" "$OUT"
+assert_eq "second tunnel up makes no ssh call" "$n0" "$(calls_count)"
+assert_eq "same pid after the second up" "$pid" "$(cut -d' ' -f1 "$tdir/tunnel.pid")"
+
+run_client tunnel down
+assert_eq "tunnel down exit" 0 "$RC"
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+assert_fails "tunnel process is gone after down" kill -0 "$pid"
+[ ! -e "$tdir/tunnel.pid" ] && ok || bad "pid file removed by down"
+run_client tunnel down
+assert_eq "second down exit" 0 "$RC"
+
+# down must not kill a process that is not our tunnel
+sleep 300 &
+DECOY_PID=$!
+printf '%s 20260101T000000Z\n' "$DECOY_PID" >"$tdir/tunnel.pid"
+run_client tunnel down
+assert_eq "down with a foreign pid exit" 0 "$RC"
+assert_ok "foreign process survives down" kill -0 "$DECOY_PID"
+[ ! -e "$tdir/tunnel.pid" ] && ok || bad "stale pid file removed"
+run_client tunnel status
+assert_eq "foreign pid is not a tunnel" 1 "$RC"
+kill "$DECOY_PID" 2>/dev/null
+DECOY_PID=''
+
+# a busy port refuses
+reset_stub
+echo 1 >"$W/stub/rc.port-free"
+run_client tunnel up
+assert_eq "busy port exit" 1 "$RC"
+assert_not_contains "busy port: no tunnel started" "-N" "$(cat "$W/stub/calls")"
+[ ! -e "$tdir/tunnel.pid" ] && ok || bad "no pid file for a refused tunnel"
+
+# the key is used for the tunnel and the port checks
+reset_stub
+export MAC_ENV_KEY=$W/key
+run_client tunnel up
+assert_eq "keyed tunnel exit" 0 "$RC"
+assert_eq "keyed port-free" "-i $W/key -o IdentitiesOnly=yes -o BatchMode=yes u@mac .mac-env/dispatch.sh port-free 7001" "$(call_line 1)"
+assert_eq "keyed tunnel argv" "-N -o ExitOnForwardFailure=yes -i $W/key -o IdentitiesOnly=yes -o BatchMode=yes -R 127.0.0.1:7001:127.0.0.1:7001 -R 127.0.0.1:7002:127.0.0.1:7002 u@mac" "$(call_line 3)"
+run_client tunnel down
+pid=$(cat "$W/stub/tunnel.stubpid")
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+assert_fails "keyed tunnel stopped" kill -0 "$pid"
+unset MAC_ENV_KEY
+
+unset MAC_ENV_TUNNEL_PORTS
+run_client tunnel up
+assert_eq "tunnel up without ports" 2 "$RC"
+
+  echo "$passes $fails" >"$tmp/client.counts"
+  echo "client section: $((passes + fails - before_checks)) checks"
+)
+read -r passes fails <"$tmp/client.counts"
+
+# ---- client end to end: bin/mac-env, a stub ssh, and the real dispatch.sh under the fake HOME ----
+# The stub ssh runs the remote command the way sshd does: with a key (-i) the forced command runs
+# ~/.mac-env/dispatch.sh with SSH_ORIGINAL_COMMAND set; without one the command words run as argv. stdin goes through
+# (and is kept, so a test can read the bundle that was sent). The dispatcher is installed by the real "mac-env install".
+
+(
+  set +e
+  E=$tmp/e2e
+  CLIENT=$here/../bin/mac-env
+  mkdir -p "$E/bin" "$E/ssh" "$E/run"
+  export E2E_DIR=$E/ssh MAC_HOME_DIR=$HOME XDG_RUNTIME_DIR=$E/run MAC_ENV_OUT=$E/out MAC_ENV_HOST=u@mac
+  unset MAC_ENV_HOST_FALLBACK MAC_ENV_KEY MAC_ENV_TUNNEL_PORTS REMOTE_SESSION_HOST REMOTE_SESSION_HOST_FALLBACK
+
+  cat >"$E/bin/ssh" <<'STUB'
+#!/usr/bin/env bash
+d=$E2E_DIR
+n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" >"$d/n"
+printf '%s\n' "$*" >>"$d/calls"
+keyed=0
+pos=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -i) keyed=1; shift 2 ;;
+    -o) shift 2 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+cmd=${pos[1]}
+cat >"$d/stdin.$n"
+export HOME=$MAC_HOME_DIR
+cd "$HOME" || exit 255
+case $cmd in
+  .mac-env/dispatch.sh*)
+    if [ "$keyed" = 1 ]; then
+      echo key >>"$d/modes"
+      SSH_ORIGINAL_COMMAND=$cmd exec "$HOME/.mac-env/dispatch.sh" <"$d/stdin.$n"
+    fi
+    echo argv >>"$d/modes"
+    unset SSH_ORIGINAL_COMMAND
+    set -f
+    read -r -a words <<<"$cmd"
+    exec "${words[@]}" <"$d/stdin.$n"
+    ;;
+  *)
+    echo shell >>"$d/modes"
+    exec bash -c "$cmd" <"$d/stdin.$n"
+    ;;
+esac
+STUB
+  chmod +x "$E/bin/ssh"
+  export PATH=$E/bin:$PATH
+
+  OUT='' ERR='' RC=0
+  cl() {
+    OUT=$("$CLIENT" "$@" 2>"$E/err" </dev/null)
+    RC=$?
+    ERR=$(cat "$E/err")
+  }
+  # raw_ssh [-i] COMMAND: the remote command string sent as is, the way a hostile client could.
+  raw_ssh() {
+    local key=''
+    if [ "$1" = -i ]; then
+      key=1
+      shift
+    fi
+    if [ -n "$key" ]; then
+      ssh -i "$E/key" -o IdentitiesOnly=yes -o BatchMode=yes u@mac "$1" 2>"$E/err" </dev/null
+    else
+      ssh -o BatchMode=yes u@mac "$1" 2>"$E/err" </dev/null
+    fi
+  }
+  ssh_calls() { wc -l <"$E/ssh/calls" | tr -d ' '; }
+  last_stdin() { echo "$E/ssh/stdin.$(cat "$E/ssh/n")"; }
+  stdin_n() { echo "$E/ssh/stdin.$1"; }
+  last_mode() { tail -n 1 "$E/ssh/modes"; }
+  # Number of prerequisite lines ("-<sha>") in a bundle header.
+  prereqs() { head -c 600 "$1" | grep -a -c '^-[0-9a-f]\{40\}' || true; }
+  stamp_in() { printf '%s\n' "$1" | sed -n 's/^STAMP: //p'; }
+  user_state() {
+    git rev-parse HEAD
+    git branch -a
+    git ls-files -s
+    git status --porcelain
+    git for-each-ref --format='%(refname)' | grep -v '^refs/mac-env/' || true
+  }
+  tree_of() { (cd "$1" && find . -type f ! -path './.git/*' | sort | tr '\n' ' '); }
+
+  # ---- install through the stub ----
+
+  reset_mac
+  cl install
+  check "e2e install exits 0" equals "$RC" 0
+  check "install puts the real dispatch.sh on the Mac" equals "$(cmp -s "$dispatch" "$root/dispatch.sh" && echo same)" same
+  inst_mode=$(stat -c %a "$root/dispatch.sh" 2>/dev/null || stat -f %Lp "$root/dispatch.sh")
+  check "the installed dispatcher is mode 700" equals "$inst_mode" 700
+  check "install leaves no temp file" test ! -e "$root/dispatch.sh.tmp"
+  check "install without a key says no restricted key is configured" contains "$OUT" "no restricted key"
+  check "install ran through the login shell, not the dispatcher" equals "$(last_mode)" shell
+
+  # ---- a repo with every kind of change ----
+
+  R=$E/repo/proj
+  mkdir -p "$R/MyApp.xcworkspace" "$R/Sources"
+  git init -q -b main "$R"
+  cd "$R" || exit 1
+  echo data >MyApp.xcworkspace/contents.xcworkspacedata
+  printf 'workspace=MyApp.xcworkspace\nscheme=MyApp\n' >.mac-env
+  echo one >Sources/a.swift
+  echo two >Sources/gone.swift
+  echo keep >Sources/keep.swift
+  printf 'build/\n*.o\n' >.gitignore
+  git add -A
+  git commit -q -m init
+  echo changed >>Sources/a.swift
+  echo staged >Sources/staged.swift
+  git add Sources/staged.swift
+  echo new >Sources/untracked.swift
+  mkdir -p build
+  echo x >build/out.o
+  echo y >ignored.o
+  work=$root/work/proj-main
+  before=$(user_state)
+
+  cl sync
+  c1=$(git rev-parse -q --verify refs/mac-env/proj-main)
+  check "e2e sync exits 0 and prints SYNCED with the snapshot sha" equals "$RC/$OUT" "0/SYNCED: $c1"
+  check "sync went through the argv path without a key" equals "$(last_mode)" argv
+  check "an unchanged tracked file arrives" equals "$(cat "$work/Sources/keep.swift")" keep
+  check "an unstaged change arrives" equals "$(cat "$work/Sources/a.swift")" "$(printf 'one\nchanged')"
+  check "a staged new file arrives" equals "$(cat "$work/Sources/staged.swift")" staged
+  check "an untracked, not ignored file arrives" equals "$(cat "$work/Sources/untracked.swift")" new
+  check "the .mac-env file arrives" test -f "$work/.mac-env"
+  check "an ignored directory never reaches work/ID" test ! -e "$work/build"
+  check "an ignored file never reaches work/ID" test ! -e "$work/ignored.o"
+  check "the first bundle has no prerequisite" equals "$(prereqs "$(last_stdin)")" 0
+  check "the first bundle names the id's ref" contains "$(git bundle list-heads "$(last_stdin)")" refs/mac-env/proj-main
+  check "the Mac holds the snapshot under the id's ref" equals "$(git --git-dir="$root/repos/proj.git" rev-parse refs/mac-env/proj-main)" "$c1"
+  check "the user's HEAD, branches, index and status are unchanged after sync 1" equals "$(user_state)" "$before"
+
+  rm Sources/gone.swift
+  rm Sources/untracked.swift
+  echo more >Sources/more.swift
+  before=$(user_state)
+  cl sync
+  c2=$(git rev-parse refs/mac-env/proj-main)
+  check "the second sync exits 0 with the new sha" equals "$RC/$OUT" "0/SYNCED: $c2"
+  check "the snapshot parent is the first snapshot" equals "$(git rev-parse "$c2^")" "$c1"
+  check "the second bundle has a prerequisite (incremental)" equals "$(prereqs "$(last_stdin)")" 1
+  check "a deletion is mirrored (tracked file)" test ! -e "$work/Sources/gone.swift"
+  check "a deletion is mirrored (untracked file)" test ! -e "$work/Sources/untracked.swift"
+  check "a new file arrives in the second sync" equals "$(cat "$work/Sources/more.swift")" more
+  check "the workdir tree equals the snapshot tree" equals "$(tree_of "$work")" "$(git ls-tree -r --name-only "$c2" | sed 's|^|./|' | sort | tr '\n' ' ')"
+  check "the user's state is unchanged after sync 2" equals "$(user_state)" "$before"
+  check "ignored files still never reach work/ID" test ! -e "$work/ignored.o"
+
+  cl sync
+  c2n=$(git rev-parse refs/mac-env/proj-main)
+  check "a sync with no change exits 0 with a new sha" equals "$RC/$OUT" "0/SYNCED: $c2n"
+  check "a sync with no change sends an incremental bundle" equals "$(prereqs "$(last_stdin)")" 1
+  check "a sync with no change makes a new commit on the same tree" equals "$(git rev-parse "$c2n^")/$(git rev-parse "$c2n^{tree}")" "$c2/$(git rev-parse "$c2^{tree}")"
+
+  # a Mac whose bare repo is gone: exit 3, then the client resends a full bundle
+  rm -rf "$root/repos"
+  echo again >>Sources/more.swift
+  before=$(user_state)
+  n0=$(ssh_calls)
+  cl sync
+  c3=$(git rev-parse refs/mac-env/proj-main)
+  check "a cleaned Mac: the sync still succeeds" equals "$RC/$OUT" "0/SYNCED: $c3"
+  check "a cleaned Mac: the client made two sync calls" equals "$(ssh_calls)" $((n0 + 2))
+  check "a cleaned Mac: the first bundle was incremental" equals "$(prereqs "$(stdin_n $((n0 + 1)))")" 1
+  check "a cleaned Mac: the retry bundle is full" equals "$(prereqs "$(stdin_n $((n0 + 2)))")" 0
+  rm -rf "$E/fb"
+  git init -q --bare "$E/fb"
+  git -C "$E/fb" fetch -q "$(stdin_n $((n0 + 2)))" "+refs/mac-env/proj-main:refs/mac-env/proj-main"
+  check "a cleaned Mac: the retry bundle holds one commit and no history" equals "$(git -C "$E/fb" rev-list --count refs/mac-env/proj-main)" 1
+  check "a cleaned Mac: the client says it sends a full bundle" contains "$ERR" "full bundle"
+  check "a cleaned Mac: the ref moved to the new snapshot" equals "$c3" "$(git --git-dir="$root/repos/proj.git" rev-parse refs/mac-env/proj-main)"
+  check "a cleaned Mac: the file is up to date" equals "$(cat "$work/Sources/more.swift")" "$(printf 'more\nagain')"
+  check "the user's state is unchanged after the retry" equals "$(user_state)" "$before"
+  n0=$(ssh_calls)
+  cl sync
+  c3n=$(git rev-parse refs/mac-env/proj-main)
+  check "a sync after the retry exits 0" equals "$RC/$OUT" "0/SYNCED: $c3n"
+  check "a sync after the retry makes one call with one prerequisite" equals "$(ssh_calls)/$(prereqs "$(stdin_n $((n0 + 1)))")" "$((n0 + 1))/1"
+
+  # ---- build, test, run, screenshot ----
+
+  cl build
+  stamp=$(stamp_in "$OUT")
+  check "e2e build passes with exit 0" equals "$RC" 0
+  check "build prints RESULT: PASS" contains "$OUT" "RESULT: PASS"
+  check "build prints a STAMP line" test -n "$stamp"
+  check "build reports the pulled log with a LOCAL line" contains "$OUT" "LOCAL: $E/out/proj-main/$stamp/$stamp.log"
+  check "build reports the pulled summary with a LOCAL line" contains "$OUT" "LOCAL: $E/out/proj-main/$stamp/$stamp.summary"
+  check "the log is pulled into MAC_ENV_OUT/ID/STAMP" contains "$(cat "$E/out/proj-main/$stamp/$stamp.log")" "** TEST SUCCEEDED **"
+  check "the summary is pulled" test -s "$E/out/proj-main/$stamp/$stamp.summary"
+  check "no xcresult without --xcresult" lacks "$OUT" "LOCAL: $E/out/proj-main/$stamp/$stamp.xcresult"
+  check "no xcresult directory without --xcresult" test ! -e "$E/out/proj-main/$stamp/$stamp.xcresult"
+  check "build ran xcodebuild in the synced workdir" equals "$(rec_line xcodebuild-cwd)" "xcodebuild-cwd $work"
+  check "build used build-for-testing" contains "$(rec_line 'xcodebuild -')" " build-for-testing"
+
+  cl build --xcresult
+  stamp=$(stamp_in "$OUT")
+  check "build --xcresult exits 0" equals "$RC" 0
+  check "--xcresult adds a LOCAL line" contains "$OUT" "LOCAL: $E/out/proj-main/$stamp/$stamp.xcresult"
+  check "--xcresult pulls the bundle" test -f "$E/out/proj-main/$stamp/$stamp.xcresult/Info.plist"
+
+  : >"$REC"
+  cl test --only MyAppTests/testX
+  stamp=$(stamp_in "$OUT")
+  check "e2e test passes with exit 0" equals "$RC" 0
+  check "test prints RESULT: PASS as the remote's last line" contains "$OUT" "RESULT: PASS"
+  check "test passes the --only filter to xcodebuild" contains "$(rec_line 'xcodebuild -')" "-only-testing:MyAppTests/testX"
+  check "test pulls the log" test -f "$E/out/proj-main/$stamp/$stamp.log"
+
+  export XB_MODE=fail
+  cl test --only MyAppTests/testX
+  stamp=$(stamp_in "$OUT")
+  check "a failing test exits 1" equals "$RC" 1
+  check "a failing test prints RESULT: FAIL" contains "$OUT" "RESULT: FAIL"
+  check "a failing test still pulls the log" contains "$(cat "$E/out/proj-main/$stamp/$stamp.log")" "error: cannot find"
+  check "a failing test pulls the summary with the error line" contains "$(cat "$E/out/proj-main/$stamp/$stamp.summary")" "error: cannot find"
+  cl build
+  check "a failing build exits 1" equals "$RC" 1
+  XB_MODE=pass
+  export XB_MODE
+
+  mkdir -p "$root/derived/proj-main/Build/Products/Debug-iphonesimulator/MyApp.app"
+  echo plist >"$root/derived/proj-main/Build/Products/Debug-iphonesimulator/MyApp.app/Info.plist"
+  : >"$REC"
+  cl run -- -AppleLanguages en
+  check "run with a launch arg that starts with a dash exits 0" equals "$RC" 0
+  check "run prints the bundle id" contains "$OUT" "BUNDLE_ID: com.example.MyApp"
+  check "the launch args reach simctl launch after the bundle id" contains "$(rec_line 'simctl launch')" "com.example.MyApp -AppleLanguages en"
+  check "the e2e run waited for the boot" equals "$(rec_count 'simctl bootstatus')" 1
+  cl run -- -AppleLocale en_US
+  check "run with an underscore launch arg exits 0 end to end" equals "$RC" 0
+  cl run -- =x
+  check "run with a leading = launch arg is refused by the client" equals "$RC" 2
+  : >"$REC"
+  cl test --only MyAppTests/LoginTests/test_login_fails
+  check "test with an underscore identifier passes end to end" equals "$RC" 0
+  check "the underscore identifier reaches xcodebuild" contains "$(rec_line 'xcodebuild -')" "-only-testing:MyAppTests/LoginTests/test_login_fails"
+
+  cl screenshot --name home
+  shotlocal=$(printf '%s\n' "$OUT" | sed -n 's/^LOCAL: //p' | head -n 1)
+  check "e2e screenshot exits 0" equals "$RC" 0
+  check "screenshot prints SHOT" contains "$OUT" "SHOT: $root/results/proj-main/shots/home.png"
+  check "the png is pulled under MAC_ENV_OUT/ID" contains "$shotlocal" "$E/out/proj-main/"
+  check "the pulled png ends in shots/home.png" contains "$shotlocal" "/shots/home.png"
+  check "the pulled png has the content" equals "$(cat "$shotlocal")" png
+
+  cl status
+  check "status through the stub reports the workdir" contains "$OUT" "WORKDIR: yes"
+
+  # ---- fetch never leaves results/ID, even sent raw ----
+
+  echo secret >"$root/secret.txt"
+  mkdir -p "$root/results/proj-main/shots"
+  ln -s "$root/secret.txt" "$root/results/proj-main/shots/link.png"
+  for hostile in 'shot ../../../secret.txt' 'shot a/../../x' 'shot ..' 'shot /etc/passwd' 'shot .hidden' 'log ../../secret.txt' \
+    'log 20250101T000000Z-1/../../secret.txt' 'summary ../secret.txt' 'xcresult ../../secret.txt' 'log secret.txt'; do
+    raw_out=$(raw_ssh "$(printf '.mac-env/dispatch.sh fetch proj-main %s' "$hostile")")
+    raw_rc=$?
+    check "raw fetch '$hostile' is refused (argv path)" equals "$raw_rc/$raw_out" "2/"
+  done
+  : >"$E/ssh/modes"
+  : >"$E/key"
+  for hostile in 'shot ../../../secret.txt' 'shot a/../../x' 'log ../../secret.txt' 'log 20250101T000000Z-1/../../secret.txt'; do
+    raw_out=$(raw_ssh -i "$(printf '.mac-env/dispatch.sh fetch proj-main %s' "$hostile")")
+    raw_rc=$?
+    check "raw fetch '$hostile' is refused (forced-command path)" equals "$raw_rc/$raw_out" "2/"
+  done
+  check "the forced-command path was used for those" equals "$(sort -u "$E/ssh/modes")" key
+  raw_out=$(raw_ssh '.mac-env/dispatch.sh fetch proj-main shot link')
+  check "a symlink inside results never exposes the file it points to" lacks "$raw_out" secret
+
+  # ---- clean ----
+
+  before=$(user_state)
+  cl clean
+  check "e2e clean exits 0" equals "$RC" 0
+  check "clean removes the workdir" test ! -e "$work"
+  check "clean removes the id's state" equals "$(ls "$root/state" | grep -c '^proj-main\.' || true)" 0
+  check "clean removes the id's results" test ! -e "$root/results/proj-main"
+  cl sync
+  check "a sync after clean exits 0" equals "$RC" 0
+  check "a sync after clean repopulates the workdir" equals "$(cat "$work/Sources/keep.swift")" keep
+  check "a sync after clean restores the whole tree" equals "$(tree_of "$work")" "$(git ls-tree -r --name-only refs/mac-env/proj-main | sed 's|^|./|' | sort | tr '\n' ' ')"
+  check "the user's state is unchanged at the end" equals "$(user_state)" "$before"
+
+  # ---- the same flow with MAC_ENV_KEY (the forced command carries the command in SSH_ORIGINAL_COMMAND) ----
+
+  echo 'ssh-ed25519 AAAATESTKEY comment' >"$E/key.pub"
+  export MAC_ENV_KEY=$E/key MAC_ENV_TUNNEL_PORTS=7001
+  cl install
+  check "keyed install exits 0" equals "$RC" 0
+  check "keyed install does not use the key" equals "$(last_mode)" shell
+  check "keyed install prints the authorized_keys line with the Mac's absolute HOME" contains "$OUT" \
+    "restrict,port-forwarding,permitlisten=\"127.0.0.1:7001\",permitopen=\"127.0.0.1:1\",command=\"$HOME/.mac-env/dispatch.sh\" ssh-ed25519 AAAATESTKEY comment"
+  unset MAC_ENV_TUNNEL_PORTS
+
+  : >"$E/ssh/modes"
+  echo more2 >>Sources/more.swift
+  cl --id keyid sync
+  ck=$(git rev-parse refs/mac-env/keyid)
+  check "keyed sync exits 0" equals "$RC/$OUT" "0/SYNCED: $ck"
+  check "keyed sync used the forced command" equals "$(last_mode)" key
+  check "keyed sync reaches the workdir of its id" equals "$(cat "$root/work/keyid/Sources/more.swift")" "$(printf 'more\nagain\nmore2')"
+  check "keyed sync shares the bare repo" equals "$(ls "$root/repos")" proj.git
+  echo even-more >>Sources/more.swift
+  cl --id keyid sync
+  check "keyed second sync is incremental" equals "$RC/$(prereqs "$(last_stdin)")" "0/1"
+  cl --id keyid build
+  stamp=$(stamp_in "$OUT")
+  check "keyed build passes" equals "$RC" 0
+  check "keyed build pulls the log through the forced command" contains "$(cat "$E/out/keyid/$stamp/$stamp.log")" "** TEST SUCCEEDED **"
+  cl --id keyid test --only MyAppTests/testX
+  check "keyed test passes" equals "$RC" 0
+  cl --id keyid screenshot --name keyed
+  shotlocal=$(printf '%s\n' "$OUT" | sed -n 's/^LOCAL: //p' | head -n 1)
+  check "keyed screenshot pulls the png" equals "$RC/$(cat "$shotlocal")" "0/png"
+  check "every keyed call used the forced command" equals "$(sort -u "$E/ssh/modes")" key
+  cl --id keyid clean
+  check "keyed clean exits 0" equals "$RC" 0
+  unset MAC_ENV_KEY
+
+  echo "$passes $fails" >"$tmp/e2e.counts"
+)
+read -r passes fails <"$tmp/e2e.counts"
+
+# ---- add new sections above this line ----
+
+echo
+echo "$passes passed, $fails failed"
+[ "$fails" -eq 0 ]

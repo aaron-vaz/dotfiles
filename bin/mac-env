@@ -1,0 +1,624 @@
+#!/usr/bin/env bash
+#
+# Client of the remote Mac build host: sync the working tree, run build/test/screenshot there, pull
+# the results back. The Mac side is mac-env/dispatch.sh. See docs/agents/runbooks.md.
+set -euo pipefail
+
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd)
+
+usage() {
+  cat <<'EOF'
+usage: mac-env [--id ID] VERB ...
+
+  sync                          make the Mac workdir equal the working tree (incremental git bundle)
+  build [--xcresult]            xcodebuild build-for-testing, pull log and summary
+  test [--only T]... [--xcresult]
+                                xcodebuild test (T = test identifier), pull log and summary
+  sim boot|shutdown|reset|delete
+                                operate on this id's own simulator
+  run [-- ARG...]               install and launch the built app, print its bundle id
+  screenshot [--name N]         take a screenshot and pull the png
+  status                        workdir, simulator, lock and last result
+  clean                         remove the workdir, results and simulator (refused while locked)
+  install                       copy mac-env/dispatch.sh to the Mac; print the authorized_keys line
+  tunnel up|down|status         reverse ssh tunnel for MAC_ENV_TUNNEL_PORTS
+
+ID defaults to <repo dir>-<branch> from the current git repo. The exit code is the remote verb's
+(0 pass, 1 failure, 2 usage, 3 sync prerequisite missing, 4 locked).
+
+Environment (set it in ~/.localrc):
+  MAC_ENV_HOST, MAC_ENV_HOST_FALLBACK   user@host of the Mac (default REMOTE_SESSION_HOST and
+                                        REMOTE_SESSION_HOST_FALLBACK)
+  MAC_ENV_KEY                           optional dedicated private key (KEY.pub next to it)
+  MAC_ENV_TUNNEL_PORTS                  optional space-separated ports for the reverse tunnel
+  MAC_ENV_OUT                           local results directory (default ~/.cache/mac-env)
+EOF
+}
+
+usage_error() {
+  echo "mac-env: $*" >&2
+  exit 2
+}
+
+fail() {
+  echo "mac-env: $*" >&2
+  exit 1
+}
+
+# ---- validation: every value is checked before it reaches ssh ----
+
+valid_host() {
+  local part
+  case $1 in *@*) ;; *) return 1 ;; esac
+  for part in "${1%%@*}" "${1#*@}"; do
+    case $part in '' | -* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  done
+}
+
+valid_id() {
+  [ "${#1}" -le 60 ] || return 1
+  case $1 in '' | -* | *[!a-z0-9-]*) return 1 ;; esac
+}
+
+valid_name() {
+  [ "${#1}" -le 60 ] || return 1
+  case $1 in '' | -* | .* | *..* | *[!A-Za-z0-9._-]*) return 1 ;; esac
+}
+
+valid_test() {
+  case $1 in '' | -* | *..* | *[!A-Za-z0-9._/-]*) return 1 ;; esac
+}
+
+# A leading dash is allowed (-AppleLanguages): the arguments follow the bundle id in simctl launch.
+# A leading = is refused: zsh expands =word to a command path when no key precedes it.
+valid_launch_arg() {
+  case $1 in '' | =* | *..* | *[!A-Za-z0-9._/=+:-]*) return 1 ;; esac
+}
+
+valid_port() {
+  case $1 in '' | *[!0-9]* | 0*) return 1 ;; esac
+  [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]
+}
+
+valid_stamp() {
+  [[ $1 =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+$ ]]
+}
+
+valid_home() {
+  case $1 in /*) ;; *) return 1 ;; esac
+  case $1 in *..* | *[!A-Za-z0-9._/-]*) return 1 ;; esac
+}
+
+# ---- config and host selection ----
+
+MM_HOST=''
+MM_FALLBACK=''
+MM_KEY=''
+MM_OUT=''
+MM_PORTS=''
+USE_KEY=1
+HOST_RESOLVED=0
+TMP=''
+SSH_OPTS=()
+
+load_config() {
+  MM_HOST=${MAC_ENV_HOST:-${REMOTE_SESSION_HOST:-}}
+  MM_FALLBACK=${MAC_ENV_HOST_FALLBACK:-${REMOTE_SESSION_HOST_FALLBACK:-}}
+  MM_KEY=${MAC_ENV_KEY:-}
+  MM_PORTS=${MAC_ENV_TUNNEL_PORTS:-}
+  MM_OUT=${MAC_ENV_OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/mac-env}
+  local port
+  for port in $MM_PORTS; do
+    valid_port "$port" || usage_error "MAC_ENV_TUNNEL_PORTS holds an invalid port '$port'"
+  done
+}
+
+require_config() {
+  [ -n "$MM_HOST" ] || usage_error "MAC_ENV_HOST is not set (user@host of the Mac; set it in ~/.localrc)"
+  valid_host "$MM_HOST" || usage_error "MAC_ENV_HOST must be user@host (letters, digits and . _ - only)"
+  [ -z "$MM_FALLBACK" ] || valid_host "$MM_FALLBACK" ||
+    usage_error "MAC_ENV_HOST_FALLBACK must be user@host (letters, digits and . _ - only)"
+  [ -n "$MM_KEY" ] || return 0
+  case $MM_KEY in -*) usage_error "MAC_ENV_KEY must not start with a dash" ;; esac
+  [ -f "$MM_KEY" ] || usage_error "MAC_ENV_KEY '$MM_KEY' is not a file"
+}
+
+# Fills SSH_OPTS: the key options, unless USE_KEY=0 (install always uses the normal identity).
+build_opts() {
+  SSH_OPTS=()
+  if [ "$USE_KEY" = 1 ] && [ -n "$MM_KEY" ]; then
+    SSH_OPTS=(-i "$MM_KEY" -o IdentitiesOnly=yes)
+  fi
+}
+
+mm_ssh() {
+  build_opts
+  command ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes "$@"
+}
+
+connect_failure() {
+  case $1 in
+    *'timed out'* | *'No route'* | *'Connection refused'* | *'Could not resolve'* | *'Network is unreachable'* | *'Host is down'*) return 0 ;;
+  esac
+  return 1
+}
+
+# Probes the primary host once, only when a fallback exists. Only a connect failure (ssh exit 255
+# with a network error) moves to the fallback; any other exit means the host answered (the forced
+# command of a restricted key rejects the probe with its own exit code).
+resolve_host() {
+  [ "$HOST_RESOLVED" = 0 ] || return 0
+  HOST_RESOLVED=1
+  [ -n "$MM_FALLBACK" ] || return 0
+
+  local err rc=0 fallback_err fallback_rc=0
+  err=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 "$MM_HOST" true 2>&1 </dev/null) || rc=$?
+  err=${err//$'\r'/}
+  if [ "$rc" -ne 255 ]; then return 0; fi
+  connect_failure "$err" || fail "$MM_HOST: $err"
+
+  fallback_err=$(LC_ALL=C mm_ssh -o ConnectTimeout=4 "$MM_FALLBACK" true 2>&1 </dev/null) || fallback_rc=$?
+  fallback_err=${fallback_err//$'\r'/}
+  if [ "$fallback_rc" -eq 255 ]; then
+    fail "no host answered. $MM_HOST: $err; $MM_FALLBACK: $fallback_err"
+  fi
+  MM_HOST=$MM_FALLBACK
+  echo "mac-env: the primary host did not answer, using the fallback $MM_HOST" >&2
+}
+
+# remote VERB ARG...: the remote command string is the dispatcher path plus the tokens.
+remote() {
+  local cmd=.mac-env/dispatch.sh token
+  for token in "$@"; do
+    case $token in '' | *[[:space:]]*) fail "internal error: bad remote token '$token'" ;; esac
+    cmd="$cmd $token"
+  done
+  mm_ssh "$MM_HOST" "$cmd"
+}
+
+ensure_tmp() {
+  [ -z "$TMP" ] || return 0
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/mac-env.XXXXXX")
+  trap 'rm -rf "$TMP"' EXIT
+}
+
+# ---- ids ----
+
+slug() {
+  printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z' |
+    LC_ALL=C sed -e 's/[^a-z0-9]/-/g' -e 's/--*/-/g' -e 's/^-//' -e 's/-$//'
+}
+
+need_git() {
+  git rev-parse --show-toplevel >/dev/null 2>&1 || usage_error "not in a git repository (pass --id for verbs that need no repo)"
+}
+
+derive_id() {
+  need_git
+  local top branch repo_slug branch_slug id
+  top=$(git rev-parse --show-toplevel)
+  branch=$(git symbolic-ref --short -q HEAD 2>/dev/null || true)
+  [ -n "$branch" ] || branch=detached
+  repo_slug=$(slug "$(basename "$top")")
+  branch_slug=$(slug "$branch")
+  [ -n "$branch_slug" ] || branch_slug=detached
+  [ -n "$repo_slug" ] || usage_error "cannot derive an id from '$top' (pass --id)"
+  id=$repo_slug-$branch_slug
+  id=${id:0:60}
+  while [ "${id%-}" != "$id" ]; do id=${id%-}; done
+  valid_id "$id" || usage_error "derived id '$id' is invalid (pass --id)"
+  printf '%s\n' "$id"
+}
+
+derive_repo() {
+  need_git
+  local common repo
+  common=$(git rev-parse --path-format=absolute --git-common-dir)
+  repo=$(slug "$(basename "$(dirname "$common")")")
+  repo=${repo:0:60}
+  while [ "${repo%-}" != "$repo" ]; do repo=${repo%-}; done
+  valid_id "$repo" || usage_error "derived repo name '$repo' is invalid"
+  printf '%s\n' "$repo"
+}
+
+# ---- sync ----
+
+snapshot_commit() {
+  local tree=$1
+  shift
+  GIT_AUTHOR_NAME=mac-env GIT_AUTHOR_EMAIL=mac-env@localhost \
+    GIT_COMMITTER_NAME=mac-env GIT_COMMITTER_EMAIL=mac-env@localhost \
+    git -c commit.gpgsign=false commit-tree "$tree" "$@" -m "mac-env snapshot of $ID $(date -u +%Y%m%dT%H%M%SZ) $$ $RANDOM"
+}
+
+cmd_sync() {
+  local repo ref idx src tree last commit inc=0 rc=0 out='' gd objects cap
+  local -a parent=()
+  repo=$(derive_repo)
+  require_config
+  resolve_host
+  ensure_tmp
+  ref=refs/mac-env/$ID
+
+  idx=$TMP/index
+  src=$(git rev-parse --git-path index)
+  if [ -f "$src" ]; then cp "$src" "$idx"; fi
+  GIT_INDEX_FILE=$idx git add -A
+  tree=$(GIT_INDEX_FILE=$idx git write-tree)
+
+  # An incremental snapshot always gets a new commit (a unique message, so even an unchanged tree hashes
+  # differently): the bundle is the new commit and its tree only. A full bundle is a parentless commit.
+  last=$(git rev-parse -q --verify "$ref^{commit}" 2>/dev/null || true)
+  # Past the history cap the chain restarts: a parentless snapshot sent as a full bundle. The cap is
+  # MAC_ENV_HISTORY_MAX (a positive integer, default 50; anything else is ignored); only the tests lower it.
+  cap=${MAC_ENV_HISTORY_MAX:-50}
+  case $cap in '' | 0* | *[!0-9]*) cap=50 ;; esac
+  if [ -n "$last" ] && [ "$(git rev-list --count "$ref")" -ge "$cap" ]; then
+    last=''
+  fi
+  if [ -n "$last" ]; then
+    parent=(-p "$last")
+    inc=1
+  fi
+  commit=$(snapshot_commit "$tree" ${parent[@]+"${parent[@]}"})
+
+  # The bundle needs the ref name refs/mac-env/ID, but the user's ref moves only after the Mac
+  # accepted it: build the bundle from a scratch bare repo that borrows the objects.
+  gd=$TMP/bundle.git
+  git init -q --bare "$gd"
+  objects=$(git rev-parse --path-format=absolute --git-common-dir)/objects
+  printf '%s\n' "$objects" >"$gd/objects/info/alternates"
+  git --git-dir="$gd" update-ref "$ref" "$commit"
+
+  if [ "$inc" = 1 ]; then
+    git --git-dir="$gd" bundle create -q "$TMP/inc.bundle" "$ref" "^$last"
+    out=$(remote sync "$ID" "$repo" <"$TMP/inc.bundle") || rc=$?
+    if [ "$rc" -eq 3 ]; then
+      echo "mac-env: the Mac lacks the previous snapshot, sending a full bundle" >&2
+      inc=0
+      commit=$(snapshot_commit "$tree")
+      git --git-dir="$gd" update-ref "$ref" "$commit"
+    fi
+  fi
+  if [ "$inc" = 0 ]; then
+    rc=0
+    git --git-dir="$gd" bundle create -q "$TMP/full.bundle" "$ref"
+    out=$(remote sync "$ID" "$repo" <"$TMP/full.bundle") || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    [ -z "$out" ] || printf '%s\n' "$out"
+    exit "$rc"
+  fi
+  git update-ref "$ref" "$commit"
+  printf '%s\n' "$out"
+}
+
+# ---- build / test / screenshot with pull ----
+
+pull_one() {
+  local kind=$1 arg=$2 dir=$3 rel=$4
+  mkdir -p "$dir"
+  if remote fetch "$ID" "$kind" "$arg" </dev/null | tar -xf - -C "$dir"; then
+    echo "LOCAL: $dir/$rel"
+  else
+    echo "mac-env: could not pull the $kind $arg" >&2
+  fi
+}
+
+# run_and_pull KIND VERB ARG...: KIND is build (build/test) or shot (screenshot).
+run_and_pull() {
+  local kind=$1 rc line stamp='' shot='' dir name
+  shift
+  ensure_tmp
+  set +e
+  remote "$@" </dev/null | tee "$TMP/out"
+  rc=${PIPESTATUS[0]}
+  set -e
+
+  while IFS= read -r line; do
+    line=${line//$'\r'/}
+    case $line in
+      'STAMP: '*) stamp=${line#STAMP: } ;;
+      'SHOT: '*) shot=${line#SHOT: } ;;
+    esac
+  done <"$TMP/out"
+
+  if [ "$kind" = build ]; then
+    [ -n "$stamp" ] || exit "$rc"
+    valid_stamp "$stamp" || { echo "mac-env: ignoring a malformed STAMP '$stamp'" >&2; exit "$rc"; }
+    dir=$MM_OUT/$ID/$stamp
+    pull_one log "$stamp" "$dir" "$stamp.log"
+    pull_one summary "$stamp" "$dir" "$stamp.summary"
+    if [ "$XCRESULT" = 1 ]; then pull_one xcresult "$stamp" "$dir" "$stamp.xcresult"; fi
+  else
+    [ -n "$shot" ] || exit "$rc"
+    name=$(basename "$shot")
+    name=${name%.png}
+    valid_name "$name" || { echo "mac-env: ignoring a malformed SHOT '$shot'" >&2; exit "$rc"; }
+    dir=$MM_OUT/$ID/$(date -u +%Y%m%dT%H%M%SZ)-$$
+    pull_one shot "$name" "$dir" "shots/$name.png"
+  fi
+  exit "$rc"
+}
+
+# ---- install ----
+
+cmd_install() {
+  local dispatch=$root/mac-env/dispatch.sh out home port line pub perm=''
+  [ -f "$dispatch" ] || fail "$dispatch is missing"
+  USE_KEY=0
+  resolve_host
+  out=$(mm_ssh "$MM_HOST" 'umask 077 && mkdir -p ~/.mac-env && cat > ~/.mac-env/dispatch.sh.tmp && chmod 700 ~/.mac-env/dispatch.sh.tmp && mv ~/.mac-env/dispatch.sh.tmp ~/.mac-env/dispatch.sh && printf "MAC_ENV_HOME=%s\n" "$HOME"' <"$dispatch") ||
+    fail "install failed on $MM_HOST"
+  home=''
+  while IFS= read -r line; do
+    case $line in 'MAC_ENV_HOME='*) home=${line#MAC_ENV_HOME=} ;; esac
+  done <<EOF
+$out
+EOF
+  echo "installed ~/.mac-env/dispatch.sh on $MM_HOST"
+
+  if [ -z "$MM_KEY" ]; then
+    echo "no restricted key configured (MAC_ENV_KEY is not set): the normal ssh identity runs the dispatcher through the login shell."
+    echo "To restrict it, create a dedicated key, set MAC_ENV_KEY to it and run install again."
+    return 0
+  fi
+  valid_home "$home" || fail "the Mac reported an unusable HOME '$home'"
+  pub=$MM_KEY.pub
+  [ -f "$pub" ] || fail "$pub is missing (the public half of MAC_ENV_KEY)"
+  for port in $MM_PORTS; do
+    perm="$perm,permitlisten=\"127.0.0.1:$port\""
+  done
+  line=restrict
+  [ -z "$perm" ] || line=$line,port-forwarding$perm,permitopen=\"127.0.0.1:1\"
+  echo "Add this line to ~/.ssh/authorized_keys on the Mac (this tool never edits it):"
+  printf '%s,command="%s/.mac-env/dispatch.sh" %s\n' "$line" "$home" "$(head -n 1 "$pub")"
+}
+
+# ---- tunnel ----
+
+TUNNEL_DIR=''
+TUNNEL_PID=''
+TUNNEL_STARTED=''
+
+tunnel_dir() {
+  TUNNEL_DIR=${XDG_RUNTIME_DIR:-/tmp}/mac-env-$(id -u)
+  mkdir -p "$TUNNEL_DIR"
+  chmod 700 "$TUNNEL_DIR"
+}
+
+# Sets TUNNEL_PID and returns 0 only when the pid file names a live process that is our tunnel.
+tunnel_running() {
+  TUNNEL_PID=''
+  local file=$TUNNEL_DIR/tunnel.pid pid='' started='' cmd
+  [ -f "$file" ] || return 1
+  read -r pid started <"$file" || true
+  case $pid in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ -r "/proc/$pid/cmdline" ]; then
+    cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" || true)
+  else
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+  fi
+  case $cmd in *ssh*) ;; *) return 1 ;; esac
+  case $cmd in *' -N '*) ;; *) return 1 ;; esac
+  case $cmd in *ExitOnForwardFailure*) ;; *) return 1 ;; esac
+  TUNNEL_PID=$pid
+  TUNNEL_STARTED=$started
+}
+
+cmd_tunnel() {
+  tunnel_dir
+  local i=0 port pid rc
+  local -a forwards=()
+  case $1 in
+    status)
+      if tunnel_running; then
+        echo "tunnel up (pid $TUNNEL_PID, started $TUNNEL_STARTED)"
+        return 0
+      fi
+      echo "tunnel down"
+      return 1
+      ;;
+    down)
+      if tunnel_running; then
+        kill "$TUNNEL_PID" 2>/dev/null || true
+        while kill -0 "$TUNNEL_PID" 2>/dev/null && [ "$i" -lt 20 ]; do
+          sleep 0.1
+          i=$((i + 1))
+        done
+        echo "tunnel stopped (pid $TUNNEL_PID)"
+      else
+        echo "tunnel was not up"
+      fi
+      rm -f "$TUNNEL_DIR/tunnel.pid"
+      return 0
+      ;;
+  esac
+
+  if tunnel_running; then
+    echo "tunnel already up (pid $TUNNEL_PID)"
+    return 0
+  fi
+  [ -n "$MM_PORTS" ] || usage_error "MAC_ENV_TUNNEL_PORTS is not set (space-separated ports to forward)"
+  require_config
+  resolve_host
+  for port in $MM_PORTS; do
+    rc=0
+    remote port-free "$port" </dev/null >/dev/null || rc=$?
+    [ "$rc" -eq 0 ] || fail "port $port is busy on the Mac (or the check failed, exit $rc): tunnel not started"
+    forwards+=(-R "127.0.0.1:$port:127.0.0.1:$port")
+  done
+  # ssh itself is the background job (not a function), so $! is the ssh pid the cmdline check reads.
+  # Its own process group (set -m) so closing the caller's terminal or tool shell does not kill it.
+  build_opts
+  set -m
+  command ssh -N -o ExitOnForwardFailure=yes ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes "${forwards[@]}" "$MM_HOST" \
+    </dev/null >"$TUNNEL_DIR/tunnel.log" 2>&1 &
+  pid=$!
+  set +m
+  disown "$pid" 2>/dev/null || true
+  printf '%s %s\n' "$pid" "$(date -u +%Y%m%dT%H%M%SZ)" >"$TUNNEL_DIR/tunnel.pid"
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    rm -f "$TUNNEL_DIR/tunnel.pid"
+    fail "the tunnel exited at once: $(head -n 3 "$TUNNEL_DIR/tunnel.log" 2>/dev/null | tr '\n' ' ')"
+  fi
+  echo "tunnel up (pid $pid, ports $MM_PORTS)"
+}
+
+# ---- main ----
+
+ID=''
+XCRESULT=0
+NAME=''
+SIMACT=''
+TUNNELACT=''
+ONLY=()
+LAUNCH=()
+
+no_extra() {
+  [ $# -eq 0 ] || usage_error "unexpected argument '$1'"
+}
+
+parse_verb_args() {
+  local verb=$1
+  shift
+  case $verb in
+    sync | status | clean | install) no_extra "$@" ;;
+    build | test)
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --xcresult) XCRESULT=1; shift ;;
+          --only)
+            [ "$verb" = test ] || usage_error "--only is only for test"
+            [ $# -ge 2 ] || usage_error "missing value for --only"
+            valid_test "$2" || usage_error "invalid test identifier '$2'"
+            ONLY+=("$2")
+            shift 2
+            ;;
+          *) usage_error "unknown option '$1' for $verb" ;;
+        esac
+      done
+      ;;
+    sim)
+      [ $# -eq 1 ] || usage_error "usage: mac-env sim boot|shutdown|reset|delete"
+      case $1 in boot | shutdown | reset | delete) SIMACT=$1 ;; *) usage_error "unknown sim action '$1'" ;; esac
+      ;;
+    run)
+      if [ $# -gt 0 ]; then
+        [ "$1" = -- ] || usage_error "usage: mac-env run [-- ARG...]"
+        shift
+        while [ $# -gt 0 ]; do
+          valid_launch_arg "$1" || usage_error "invalid launch argument '$1'"
+          LAUNCH+=("$1")
+          shift
+        done
+      fi
+      ;;
+    screenshot)
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --name)
+            [ $# -ge 2 ] || usage_error "missing value for --name"
+            valid_name "$2" || usage_error "invalid screenshot name '$2'"
+            NAME=$2
+            shift 2
+            ;;
+          *) usage_error "unknown option '$1' for screenshot" ;;
+        esac
+      done
+      ;;
+    tunnel)
+      [ $# -eq 1 ] || usage_error "usage: mac-env tunnel up|down|status"
+      case $1 in up | down | status) TUNNELACT=$1 ;; *) usage_error "unknown tunnel action '$1'" ;; esac
+      ;;
+  esac
+}
+
+main() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --id)
+        [ $# -ge 2 ] || usage_error "missing value for --id"
+        valid_id "$2" || usage_error "invalid id '$2' (lowercase letters, digits and -, at most 60)"
+        ID=$2
+        shift 2
+        ;;
+      -h | --help | help) usage; exit 0 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || { usage >&2; exit 2; }
+
+  local verb=$1 t
+  shift
+  case $verb in
+    sync | build | test | sim | run | screenshot | status | clean | install | tunnel) ;;
+    *) usage_error "unknown verb '$verb' (see mac-env --help)" ;;
+  esac
+  parse_verb_args "$verb" "$@"
+  load_config
+
+  case $verb in
+    install)
+      require_config
+      cmd_install
+      return
+      ;;
+    tunnel)
+      cmd_tunnel "$TUNNELACT"
+      return
+      ;;
+  esac
+
+  [ -n "$ID" ] || ID=$(derive_id)
+  case $verb in
+    sync) cmd_sync ;;
+    build | test)
+      require_config
+      resolve_host
+      local -a args=("$verb" "$ID")
+      for t in ${ONLY[@]+"${ONLY[@]}"}; do args+=(--only "$t"); done
+      run_and_pull build "${args[@]}"
+      ;;
+    screenshot)
+      require_config
+      resolve_host
+      if [ -n "$NAME" ]; then
+        run_and_pull shot screenshot "$ID" --name "$NAME"
+      else
+        run_and_pull shot screenshot "$ID"
+      fi
+      ;;
+    sim)
+      require_config
+      resolve_host
+      remote sim "$ID" "$SIMACT" </dev/null
+      ;;
+    run)
+      require_config
+      resolve_host
+      if [ "${#LAUNCH[@]}" -gt 0 ]; then
+        remote run "$ID" -- "${LAUNCH[@]}" </dev/null
+      else
+        remote run "$ID" </dev/null
+      fi
+      ;;
+    status | clean)
+      require_config
+      resolve_host
+      remote "$verb" "$ID" </dev/null
+      ;;
+  esac
+}
+
+main "$@"
