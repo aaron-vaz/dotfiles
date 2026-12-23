@@ -5,6 +5,11 @@ Include ~/.ssh/config.local
 
 Host github.com
     User git
+    # SSH over the HTTPS port, for networks that block 22. The alias keeps the
+    # github.com entry in known_hosts valid.
+    HostName ssh.github.com
+    Port 443
+    HostKeyAlias github.com
     # Post-quantum key exchange only (ML-KEM / NTRU Prime hybrids). ssh/install.sh
     # writes this file only on clients that know these algorithms, because ssh
     # refuses a config naming one it does not know, even in an unused block.
