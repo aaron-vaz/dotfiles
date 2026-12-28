@@ -72,9 +72,13 @@ set -g @tpm_plugins '                \
     caiogondim/maglev                \
     tmux-plugins/tpm                 \
     tmux-plugins/tmux-sensible       \
-    tmux-plugins/tmux-battery        \
     tmux-plugins/tmux-cpu            \
 '
+
+# Only with a battery: maglev shows its battery fields when this list names tmux-battery. BAT* skips
+# the batteries of mice and controllers.
+if-shell "ls -d /sys/class/power_supply/BAT* >/dev/null 2>&1 || pmset -g batt 2>/dev/null | grep -q InternalBattery" \
+   "set -ga @tpm_plugins ' tmux-plugins/tmux-battery'"
 
 # TPM defaults to ~/.config/tmux/plugins when ~/.config/tmux/tmux.conf exists
 set-environment -g TMUX_PLUGIN_MANAGER_PATH "$HOME/.tmux/plugins/"
