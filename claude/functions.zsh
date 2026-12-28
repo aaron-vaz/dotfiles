@@ -231,27 +231,6 @@ for path in jsonl_files[:30]:
 ' "$project_hash" 2>/dev/null
   }
 
-  # Renames tmux session when ~/.claude/sessions/.rename-request is written
-  _cc_start_rename_watcher() {
-    local watch_name="$1"
-    local rename_file="$HOME/.claude/sessions/.rename-request"
-    rm -f "$rename_file" 2>/dev/null
-    {
-      sleep 2
-      while tmux has-session -t "$watch_name" 2>/dev/null; do
-        if [[ -f "$rename_file" ]]; then
-          local new_name
-          new_name=$(tr -d '\n' < "$rename_file" | sed 's/[^a-zA-Z0-9_-]/-/g' | head -c 40)
-          rm -f "$rename_file"
-          if [[ -n "$new_name" ]]; then
-            tmux rename-session -t "$watch_name" "$new_name" 2>/dev/null && watch_name="$new_name"
-          fi
-        fi
-        sleep 2
-      done
-    } &
-  }
-
   # ---- tmux session dispatch ----------------------------------------------
   if [[ $pick_mode -eq 1 ]]; then
     local session_list selected_line pick_id
@@ -269,7 +248,6 @@ for path in jsonl_files[:30]:
     pick_id=$(echo "$selected_line" | cut -f4)
     local session_name
     session_name=$(_cc_new_session_name)
-    _cc_start_rename_watcher "$session_name"
     tmux new-session -s "$session_name" "${claude_cmd[@]}" --resume "$pick_id"
   elif [ $# -gt 0 ]; then
     local session_name
@@ -279,7 +257,6 @@ for path in jsonl_files[:30]:
     local session_name
     session_name=$(_cc_new_session_name)
     local startup_file="$HOME/.claude/startup/session-start.md"
-    _cc_start_rename_watcher "$session_name"
     if [[ -f "$startup_file" ]]; then
       tmux new-session -s "$session_name" "${claude_cmd[@]}" "$(cat "$startup_file")"
     else
@@ -304,7 +281,6 @@ for path in jsonl_files[:30]:
       if [[ "$choice" == "n" || "$choice" == "N" ]]; then
         session_name=$(_cc_new_session_name)
         local startup_file="$HOME/.claude/startup/session-start.md"
-        _cc_start_rename_watcher "$session_name"
         if [[ -f "$startup_file" ]]; then
           tmux new-session -s "$session_name" "${claude_cmd[@]}" "$(cat "$startup_file")"
         else
@@ -336,7 +312,6 @@ for path in jsonl_files[:30]:
         fi
       fi
 
-      _cc_start_rename_watcher "$session_name"
       if [[ ${#resume_args[@]} -gt 0 ]]; then
         tmux new-session -s "$session_name" "${claude_cmd[@]}" "${resume_args[@]}"
       elif [[ -f "$startup_file" ]]; then

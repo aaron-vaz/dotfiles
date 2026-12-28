@@ -24,7 +24,7 @@ Auto-features:
 - Session named from git branch or ticket ID in `sessions/current.md`
 - Auto-resume prompt if recent session exists (<7 days)
 - mnemosyne (the clone `~/.config/mnemosyne/root` names, else the one next to dotfiles) git pull on launch (if updates available); when the pull moved HEAD on the clone, `cc` also runs the clone's `install.sh`
-- In-session rename: write to `~/.claude/sessions/.rename-request` → tmux renames automatically
+- In-session rename: the session runs `tmux rename-session -t "$TMUX_PANE" <slug>` on itself (see `session-start.md`)
 
 For direct launch without tmux, use `cla` (alias for `claude`).
 
