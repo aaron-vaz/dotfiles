@@ -185,11 +185,6 @@ check "clean keeps the remote-tracking branch" test -n "$(git -C "$tmp/base/demo
 check "main checkout is still unchanged" test "$(git -C "$tmp/base/demo-repo" status -sb)" = "$main_status_before"
 
 # tui adapter
-set +e
-out=$("$client" start --repo demo-repo --brief "$tmp/brief.md" --agent tui --detach 2>&1); rc=$?
-set -e
-check "tui without a command is refused" test "$rc" -ne 0 -a -z "$(ls "$HOME/.remote-session/worktrees" 2>/dev/null)"
-
 sleep 1
 "$client" start --repo demo-repo --slug tui-demo --brief "$tmp/brief.md" --agent tui --agent-cmd "sh -c 'echo PROMPT:\$0; sleep 600'" >"$tmp/out2" 2>"$tmp/err2"
 id=$(head -n 1 "$tmp/out2")
@@ -239,13 +234,12 @@ rm -f "$HOME/.stub-mode"
 
 # default adapter is tui
 check "usage names tui as the default adapter" contains "$("$client" --help)" "tui (default;"
-: >"$STUB_LOG"
-set +e
-out=$("$client" start --repo demo-repo --slug no-agent --brief "$tmp/brief.md" --detach 2>&1); rc=$?
-set -e
-check "tui without an agent command exits 2 before any ssh" test "$rc" -eq 2 -a ! -s "$STUB_LOG"
-check "start without --agent runs the tui adapter (it asks for an agent command)" test "$rc" -ne 0 -a -n "$(contains "$out" 'tui adapter needs an agent command' && echo y)"
-check "a refused default start leaves no worktree for it" test -z "$(ls "$HOME/.remote-session/worktrees" | grep '^no-agent-' || true)"
+check "usage names the default agent command" contains "$("$client" --help)" "Default: claude --permission-mode auto"
+"$client" start --repo demo-repo --slug no-agent --brief "$tmp/brief.md" --detach >"$tmp/out6" 2>/dev/null; rc=$?
+default_id=$(head -n 1 "$tmp/out6")
+check "start with no agent options runs claude in auto mode under tui" contains "$(cat "$HOME/.remote-session/run/$default_id.sh")" "claude --permission-mode auto "
+check "the default start records the tui adapter" test "$rc" -eq 0 -a "$(cat "$HOME/.remote-session/meta/$default_id.adapter")" = tui
+"$tmp/bin/tmux" kill-session -t "=rs-$default_id" 2>/dev/null || true
 
 # send: a follow-up brief goes into the open tui session
 cat >"$tmp/bin/fake-tui" <<'EOF'

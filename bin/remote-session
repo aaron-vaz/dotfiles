@@ -36,9 +36,9 @@ clean   removes the worktree and local branch of ID, only when no tmux session r
         is clean and every commit of the branch is on a remote branch.
 
 --agent      adapter in remote-session/adapters: tui (default; any terminal agent; attaches unless
-             --detach) or claude (Remote Control, you get a URL). Env REMOTE_SESSION_AGENT.
+             --detach) or claude (opt-in: Remote Control, you get a URL). Env REMOTE_SESSION_AGENT.
 --agent-cmd  command line for the tui adapter, the first prompt is added as its final argument.
-             Env REMOTE_SESSION_AGENT_CMD.
+             Env REMOTE_SESSION_AGENT_CMD. Default: claude --permission-mode auto.
 
 Environment (set it in ~/.localrc):
   REMOTE_SESSION_HOST       user@host of the remote machine (a name is fine, it is tried first)
@@ -228,7 +228,7 @@ cmd_start() {
   [ -f "$root/remote-session/adapters/$agent.sh" ] || usage_error "no adapter '$agent' in remote-session/adapters"
   [ -s "$brief" ] || usage_error "brief '$brief' is missing or empty"
   [ "$agent" = tui ] || [ "$agent_cmd_given" -eq 0 ] || usage_error "--agent-cmd is only for the tui adapter"
-  [ "$agent" != tui ] || [ -n "$agent_cmd" ] || usage_error "tui adapter needs an agent command: set REMOTE_SESSION_AGENT_CMD or pass --agent-cmd"
+  [ "$agent" != tui ] || [ -n "$agent_cmd" ] || agent_cmd='claude --permission-mode auto'
   resolve_host
 
   local id agent_arg=''
